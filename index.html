@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MindPath Academy 3D — Kampus Eksplorasi Karier</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0f172a;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        color: #f8fafc;
+      }
+      #app {
+        position: fixed;
+        inset: 0;
+      }
+      #debug-hud {
+        position: fixed;
+        top: 16px;
+        left: 16px;
+        z-index: 10;
+        padding: 12px 16px;
+        border-radius: 10px;
+        background: rgba(15, 23, 42, 0.78);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        backdrop-filter: blur(8px);
+        font-size: 13px;
+        line-height: 1.55;
+        pointer-events: none;
+        user-select: none;
+      }
+      #debug-hud .title {
+        font-weight: 700;
+        color: #38bdf8;
+        margin-bottom: 4px;
+      }
+      #debug-hud .hint {
+        margin-top: 6px;
+        font-size: 11px;
+        color: #94a3b8;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="debug-hud">
+      <div class="title">MindPath Academy 3D — Fase 2 (Debug HUD)</div>
+      <div id="hud-floor">Lantai Aktif: LT 1</div>
+      <div id="hud-coords">Posisi: X: 0.00 | Y: 0.00 | Z: 12.00</div>
+      <div id="hud-zone">Zona: Atrium Utama</div>
+      <div class="hint">WASD / Panah: Gerak · Drag Mouse / Klik Canvas (Pointer Lock): Putar Kamera · ESC: Bebaskan Kursor</div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
