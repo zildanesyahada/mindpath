@@ -2,6 +2,7 @@ import { ROOM_LAYOUTS } from './config/constants.js';
 import { BuildingBuilder } from './engine/BuildingBuilder.js';
 import { CameraController } from './engine/CameraController.js';
 import { CollisionSystem } from './engine/CollisionSystem.js';
+import { NPCManager } from './engine/NPCManager.js';
 import { PlayerController } from './engine/PlayerController.js';
 import { SceneManager } from './engine/SceneManager.js';
 import { UIManager } from './ui/UIManager.js';
@@ -14,6 +15,8 @@ const collisionSystem = new CollisionSystem();
 const buildingBuilder = new BuildingBuilder(sceneManager.scene, collisionSystem);
 
 const { cameraOccluders } = buildingBuilder.build();
+const npcManager = new NPCManager(sceneManager.scene, collisionSystem);
+npcManager.loadAll();
 const playerController = new PlayerController(sceneManager.scene, collisionSystem);
 const cameraController = new CameraController(
   sceneManager.camera,
@@ -72,6 +75,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 sceneManager.start((dt) => {
+  npcManager.update(dt);
   if (uiManager.isPlaying()) {
     playerController.update(dt, cameraController.yaw);
     cameraController.update(playerController.group.position, dt);

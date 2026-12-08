@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 const loader = new FBXLoader();
+const gltfLoader = new GLTFLoader();
 /** @type {Map<string, Promise<THREE.Group>>} */
 const modelCache = new Map();
+/** @type {Map<string, Promise<{template: THREE.Group, size: THREE.Vector3, scaleFactor: number}>>} */
+const glbTemplateCache = new Map();
 let diagnosticLogCount = 0;
 
 /**
@@ -196,4 +200,69 @@ export async function loadAndFitModel(filename, options = {}) {
     console.error('[ModelLoader] GAGAL:', url, err);
     throw err;
   }
+}
+
+/**
+ * Memuat file GLB sekali saja sebagai template terskala & menapak lantai (y = 0).
+ * Kloning menggunakan `.clone(true)` berbagi geometry & material yang sama untuk performa optimal.
+ * @param {string} url
+ * @param {{ targetHeight?: number }} [options]
+ * @returns {Promise<{template: THREE.Group, size: THREE.Vector3, scaleFactor: number}>}
+ */
+export function loadGLBTemplate(url, { targetHeight = 0.9 } = {}) {
+  const cacheKey = `${url}|${targetHeight}`;
+  if (!glbTemplateCache.has(cacheKey)) {
+    const promise = new Promise((resolve, reject) => {
+      gltfLoader.load(
+        url,
+        (gltf) => {
+          const root = gltf.scene || gltf.scenes?.[0];
+          if (!root) {
+            reject(new Error(`GLB tidak memiliki scene: ${url}`));
+            return;
+          }
+
+          root.traverse((child) => {
+            if (!child.isMesh) return;
+            child.visible = true;
+            child.frustumCulled = false;
+            child.castShadow = true;
+            child.receiveShadow = true;
+          });
+
+          root.updateMatrixWorld(true);
+          const rawBox = new THREE.Box3().setFromObject(root);
+          const rawSize = rawBox.getSize(new THREE.Vector3());
+          let scaleFactor = 1;
+          if (targetHeight > 0 && rawSize.y > 0.0001) {
+            scaleFactor = targetHeight / rawSize.y;
+            root.scale.multiplyScalar(scaleFactor);
+          }
+
+          root.updateMatrixWorld(true);
+          const scaledBox = new THREE.Box3().setFromObject(root);
+          const center = scaledBox.getCenter(new THREE.Vector3());
+          root.position.x -= center.x;
+          root.position.z -= center.z;
+          root.position.y -= scaledBox.min.y;
+          root.updateMatrixWorld(true);
+
+          const template = new THREE.Group();
+          template.add(root);
+          template.updateMatrixWorld(true);
+
+          const finalBox = new THREE.Box3().setFromObject(template);
+          const size = finalBox.getSize(new THREE.Vector3());
+          resolve({ template, size, scaleFactor });
+        },
+        undefined,
+        (err) => {
+          console.error('[ModelLoader] GAGAL GLB:', url, err);
+          reject(err);
+        }
+      );
+    });
+    glbTemplateCache.set(cacheKey, promise);
+  }
+  return glbTemplateCache.get(cacheKey);
 }

@@ -30,7 +30,22 @@ import {
   withRepeat
 } from '../world/proceduralTextures.js';
 import { createTiledPBRMaterial, createWallPBRMaterial } from '../world/pbrTextures.js';
-import { loadAndFitModel } from '../world/modelLoader.js';
+import { loadAndFitModel, loadGLBTemplate } from '../world/modelLoader.js';
+
+const DESKCHAIR_MODEL_URL = '/models/furniture/deskchair.glb';
+const DESKCHAIR_TARGET_HEIGHT = 0.90;
+const CAFE_DINING_SET_URL = '/models/furniture/sleek_modern_dining_table_set.glb';
+const CAFE_DINING_TARGET_HEIGHT = 0.90;
+
+const CLASSROOM_SEAT_CONFIG = Object.freeze({
+  rows: 4,
+  cols: 3,
+  colSpacing: 2.35,
+  rowSpacing: 1.38,
+  aisleWidth: 1.3,
+  frontClearance: 2.4,
+  sideMargin: 0.8
+});
 
 const ROOM_SIGN_META = {
   C1: { title: 'Bengkel Teknik', riasecLabel: 'Realistic • Praktik & Alat' },
@@ -864,26 +879,31 @@ export class BuildingBuilder {
         occluder: false
       });
 
-      // 4 set meja-kursi santai kafe
-      const cafeTables = [
-        [-11.8, 7.6],
-        [-3.6, 7.6],
-        [-3.6, 10.6],
-        [-7.2, 10.6]
+      // 4 set meja-kursi kafe modern (sleek_modern_dining_table_set.glb, 1 template di-clone 4x)
+      const cafeDiningCoords = [
+        [-11.6, 7.6],
+        [-3.2, 7.4],
+        [-6.8, 10.6],
+        [-3.2, 10.6]
       ];
-      cafeTables.forEach(([tx, tz], idx) => {
-        this.addFurniture(createStudentDesk({ width: 1.05, depth: 1.05, topColor: '#D6B892' }), {
-          x: tx,
-          y: baseY,
-          z: tz,
-          colliderFloor: 1,
-          colliderW: 1.05,
-          colliderD: 1.05,
-          label: `cafe-table-${idx + 1}`
-        });
-        this.addFurniture(createChair(0x64748b), { x: tx - 0.65, y: baseY, z: tz, rotY: Math.PI / 2 });
-        this.addFurniture(createChair(0x64748b), { x: tx + 0.65, y: baseY, z: tz, rotY: -Math.PI / 2 });
-      });
+      loadGLBTemplate(CAFE_DINING_SET_URL, { targetHeight: CAFE_DINING_TARGET_HEIGHT })
+        .then(({ template, size }) => {
+          cafeDiningCoords.forEach(([tx, tz], idx) => {
+            const instance = template.clone(true);
+            instance.position.set(tx, baseY + 0.02, tz);
+            this.group.add(instance);
+
+            this.collisionSystem.addCenteredCollider(
+              1,
+              tx,
+              tz,
+              size.x,
+              size.z,
+              `cafe-dining-set-${idx + 1}`
+            );
+          });
+        })
+        .catch(() => {});
     } else if (fac.id === 'ruang-admin') {
       // 4 Meja kerja dosen/staf + 3 lemari arsip
       const adminDesks = [
@@ -1506,162 +1526,87 @@ export class BuildingBuilder {
   }
 
   /**
-   * Mengisi interior realistis C1-C6 (10x10 unit) dengan area masuk & ruang Mentor yang lega.
+   * Mengisi interior ruang kelas C1-C6 (10x10 unit) dengan papan tulis, meja mentor di depan,
+   * dan formasi terstruktur 3x4 set bangku siswa (deskchair.glb) menghadap papan tulis.
    */
   buildRoomFurniture(room) {
     const baseY = room.floor === 1 ? 0 : BUILDING.FLOOR_HEIGHT;
-    const { minX, minZ } = room.bounds;
+    const { minX, maxX, minZ } = room.bounds;
     const wallNorthZ = minZ + 0.16;
 
-    if (room.code === 'C1') {
-      this.addFurniture(createWhiteboard(3.2), { x: minX + 5.2, y: baseY + 1.85, z: wallNorthZ });
-      this.addFurniture(createFilingCabinet(), {
-        x: minX + 0.8,
-        y: baseY,
-        z: minZ + 0.8,
-        colliderFloor: 1,
-        colliderW: 0.55,
-        colliderD: 0.6,
-        label: 'c1-cabinet'
-      });
-      for (const [dx, dz, idx] of [
-        [7.4, 2.2, 1],
-        [7.4, 4.8, 2],
-        [3.4, 1.8, 3]
-      ]) {
-        this.addFurniture(createWorkbench(), {
-          x: minX + dx,
-          y: baseY,
-          z: minZ + dz,
-          colliderFloor: 1,
-          colliderW: 1.8,
-          colliderD: 0.85,
-          label: `c1-wb-${idx}`
-        });
-      }
-    } else if (room.code === 'C2') {
-      this.addFurniture(createWhiteboard(3.2), { x: minX + 5.2, y: baseY + 1.85, z: wallNorthZ });
-      for (const [dx, dz, idx] of [
-        [5.5, 2.2, 1],
-        [8.0, 2.2, 2],
-        [5.5, 5.0, 3],
-        [8.0, 5.0, 4]
-      ]) {
-        this.addFurniture(createOfficeDeskWithPC({ chairColor: 0x0284c7 }), {
-          x: minX + dx,
-          y: baseY,
-          z: minZ + dz,
-          colliderFloor: 1,
-          colliderW: 1.5,
-          colliderD: 0.85,
-          label: `c2-pc-${idx}`
-        });
-      }
-    } else if (room.code === 'C3') {
-      this.addFurniture(createEasel(), { x: minX + 1.6, y: baseY, z: minZ + 1.6, rotY: 0.25 });
-      this.addFurniture(createEasel(), { x: minX + 3.4, y: baseY, z: minZ + 1.4 });
-      this.addFurniture(createEasel(), { x: minX + 5.2, y: baseY, z: minZ + 1.6, rotY: -0.25 });
+    // Papan tulis di dinding depan (Utara, -Z) untuk seluruh kelas C1-C6
+    this.addFurniture(createWhiteboard(3.2), {
+      x: (minX + maxX) / 2,
+      y: baseY + 1.85,
+      z: wallNorthZ
+    });
 
-      for (const [dz, idx] of [[2.8, 1], [5.2, 2]]) {
-        this.addFurniture(createStudentDesk({ topColor: '#F8FAFC' }), {
-          x: minX + 7.8,
-          y: baseY,
-          z: minZ + dz,
-          colliderFloor: 1,
-          colliderW: 1.2,
-          colliderD: 0.65,
-          label: `c3-desk-${idx}`
-        });
-        this.addFurniture(createChair(0xdb2777), {
-          x: minX + 7.8,
-          y: baseY,
-          z: minZ + dz + 0.42,
-          rotY: Math.PI
-        });
-      }
-      this.addFurniture(createFilingCabinet(), {
-        x: minX + 9.0,
-        y: baseY,
-        z: minZ + 0.8,
-        colliderFloor: 1,
-        colliderW: 0.55,
-        colliderD: 0.6,
-        label: 'c3-cabinet'
-      });
-    } else if (room.code === 'C4') {
-      this.addFurniture(createWhiteboard(3.2), { x: minX + 5.2, y: baseY + 1.85, z: wallNorthZ });
-      const tx = minX + 6.4;
-      const tz = minZ + 3.8;
-      this.addFurniture(createStudentDesk({ width: 2.0, depth: 1.1 }), {
-        x: tx,
-        y: baseY,
-        z: tz,
-        colliderFloor: 2,
-        colliderW: 2.0,
-        colliderD: 1.1,
-        label: 'c4-counsel-table'
-      });
-      this.addFurniture(createChair(0x059669), { x: tx - 0.5, y: baseY, z: tz - 0.68, rotY: 0 });
-      this.addFurniture(createChair(0x059669), { x: tx + 0.5, y: baseY, z: tz - 0.68, rotY: 0 });
-      this.addFurniture(createChair(0x059669), { x: tx - 0.5, y: baseY, z: tz + 0.68, rotY: Math.PI });
-      this.addFurniture(createChair(0x059669), { x: tx + 0.5, y: baseY, z: tz + 0.68, rotY: Math.PI });
-    } else if (room.code === 'C5') {
-      this.addFurniture(createWhiteboard(3.4), { x: minX + 5.2, y: baseY + 1.85, z: wallNorthZ });
-      this.addFurniture(createOfficeDeskWithPC({ chairColor: 0xd97706 }), {
-        x: minX + 6.8,
-        y: baseY,
-        z: minZ + 2.4,
-        colliderFloor: 2,
-        colliderW: 1.5,
-        colliderD: 0.85,
-        label: 'c5-exec-desk'
-      });
-      this.addFurniture(createStudentDesk({ width: 1.6, depth: 0.8, topColor: '#F8FAFC' }), {
-        x: minX + 6.8,
-        y: baseY,
-        z: minZ + 5.0,
-        colliderFloor: 2,
-        colliderW: 1.6,
-        colliderD: 0.8,
-        label: 'c5-meet-desk'
-      });
-      this.addFurniture(createChair(0xd97706), { x: minX + 6.3, y: baseY, z: minZ + 5.45, rotY: Math.PI });
-      this.addFurniture(createChair(0xd97706), { x: minX + 7.3, y: baseY, z: minZ + 5.45, rotY: Math.PI });
-    } else if (room.code === 'C6') {
-      this.addFurniture(createFilingCabinet(), {
-        x: minX + 0.9,
-        y: baseY,
-        z: minZ + 0.8,
-        colliderFloor: 2,
-        colliderW: 0.55,
-        colliderD: 0.6,
-        label: 'c6-cab-1'
-      });
-      this.addFurniture(createFilingCabinet(), {
-        x: minX + 1.6,
-        y: baseY,
-        z: minZ + 0.8,
-        colliderFloor: 2,
-        colliderW: 0.55,
-        colliderD: 0.6,
-        label: 'c6-cab-2'
-      });
-      for (const [dx, dz, idx] of [
-        [5.2, 2.4, 1],
-        [7.8, 2.4, 2],
-        [7.8, 5.2, 3]
-      ]) {
-        this.addFurniture(createOfficeDeskWithPC({ chairColor: 0x4f46e5 }), {
-          x: minX + dx,
-          y: baseY,
-          z: minZ + dz,
-          colliderFloor: 2,
-          colliderW: 1.5,
-          colliderD: 0.85,
-          label: `c6-pc-${idx}`
-        });
-      }
-    }
+    // Meja Mentor di area depan kelas dekat papan tulis, menghadap ke arah siswa (+Z)
+    this.addFurniture(createOfficeDeskWithPC({ chairColor: room.color }), {
+      x: minX + 2.2,
+      y: baseY,
+      z: minZ + 1.25,
+      rotY: Math.PI,
+      colliderFloor: room.floor,
+      colliderW: 1.5,
+      colliderD: 1.05,
+      label: `${room.code.toLowerCase()}-mentor-desk`
+    });
+
+    this.placeClassroomDeskChairs(room);
+  }
+
+  /**
+   * Menempatkan 12 set meja-kursi (4 baris x 3 kolom simetris) dari template deskchair.glb
+   * yang di-load sekali dan di-clone untuk setiap kelas C1-C6.
+   */
+  placeClassroomDeskChairs(room) {
+    const baseY = room.floor === 1 ? 0 : BUILDING.FLOOR_HEIGHT;
+    const { minX, maxX, minZ } = room.bounds;
+    const roomCenterX = (minX + maxX) / 2;
+    const rotY = -Math.PI / 2; // Menghadap -Z (ke arah papan tulis di dinding Utara)
+
+    loadGLBTemplate(DESKCHAIR_MODEL_URL, { targetHeight: DESKCHAIR_TARGET_HEIGHT })
+      .then(({ template, size }) => {
+        // Setelah rotY = -PI/2, lebar sepanjang X adalah size.z dan kedalaman sepanjang Z adalah size.x
+        const seatW = size.z;
+        const seatD = size.x;
+        const { rows, cols, colSpacing, rowSpacing, aisleWidth, frontClearance, sideMargin } =
+          CLASSROOM_SEAT_CONFIG;
+
+        const usableHalfW = (maxX - minX) / 2 - sideMargin;
+        const maxColStep = usableHalfW - seatW / 2;
+        const stepX = Math.min(maxColStep, Math.max(colSpacing, seatW + aisleWidth * 0.8));
+
+        const colXs = [];
+        const halfCols = (cols - 1) / 2;
+        for (let c = 0; c < cols; c++) {
+          colXs.push(roomCenterX + (c - halfCols) * stepX);
+        }
+
+        const startZ = minZ + frontClearance + seatD / 2;
+
+        for (let r = 0; r < rows; r++) {
+          const z = startZ + r * rowSpacing;
+          for (let c = 0; c < colXs.length; c++) {
+            const x = colXs[c];
+            const instance = template.clone(true);
+            instance.position.set(x, baseY + 0.02, z);
+            instance.rotation.y = rotY;
+            this.group.add(instance);
+
+            this.collisionSystem.addCenteredCollider(
+              room.floor,
+              x,
+              z,
+              seatW,
+              seatD,
+              `${room.code}-desk-${r}-${c}`
+            );
+          }
+        }
+      })
+      .catch(() => {});
   }
 
   /**
