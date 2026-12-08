@@ -1,8 +1,21 @@
 import * as THREE from 'three';
+import { createWoodGrainTexture, withRepeat } from './proceduralTextures.js';
+
+const baseWoodGrain = createWoodGrainTexture();
 
 const SHARED_MATERIALS = {
-  woodLight: new THREE.MeshStandardMaterial({ color: 0xd6b892, roughness: 0.6, metalness: 0.05 }),
-  woodWarm: new THREE.MeshStandardMaterial({ color: 0xb48a5a, roughness: 0.65, metalness: 0.05 }),
+  woodLight: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: withRepeat(baseWoodGrain, 1.2, 1.2),
+    roughness: 0.5,
+    metalness: 0.03
+  }),
+  woodWarm: new THREE.MeshStandardMaterial({
+    color: 0xe6c8a2,
+    map: withRepeat(baseWoodGrain, 1.5, 1.5),
+    roughness: 0.5,
+    metalness: 0.03
+  }),
   whiteTop: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45, metalness: 0.05 }),
   metalFrame: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.35, metalness: 0.6 }),
   aluminum: new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.28, metalness: 0.75 }),

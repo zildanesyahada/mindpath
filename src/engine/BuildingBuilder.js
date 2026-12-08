@@ -23,6 +23,14 @@ import {
   createWallPlaque,
   updateSignStatus
 } from '../world/signage.js';
+import {
+  createAcousticCeilingTexture,
+  createPlasterWallTexture,
+  createWoodGrainTexture,
+  createWoodSlatTexture,
+  withRepeat
+} from '../world/proceduralTextures.js';
+import { createTiledPBRMaterial } from '../world/pbrTextures.js';
 import { loadAndFitModel } from '../world/modelLoader.js';
 
 const ROOM_SIGN_META = {
@@ -56,16 +64,47 @@ export class BuildingBuilder {
     this.group = new THREE.Group();
     this.scene.add(this.group);
 
+    const acoustic = createAcousticCeilingTexture();
+    const plaster = createPlasterWallTexture();
+    const woodGrain = createWoodGrainTexture();
+    const woodSlat = createWoodSlatTexture();
+
+    this.baseTextures = { acoustic, plaster, woodGrain, woodSlat };
+
     this.materials = {
-      floor: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.08 }),
-      wallUpper: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.88 }),
-      wallLower: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 }),
-      baseboard: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.2 }),
-      ceiling: new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9 }),
+      floor: createTiledPBRMaterial('tile', 46, 15),
+      wallUpper: new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: withRepeat(plaster.map, 3, 2),
+        bumpMap: withRepeat(plaster.bumpMap, 3, 2),
+        bumpScale: 0.04,
+        roughness: 0.92,
+        metalness: 0.01
+      }),
+      wallLower: new THREE.MeshStandardMaterial({ color: 0xcfd6e0, roughness: 0.78 }),
+      wainscotCap: new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.6, metalness: 0.1 }),
+      baseboard: new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.2 }),
+      woodSlat: new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: withRepeat(woodSlat, 2.2, 1.2),
+        roughness: 0.6,
+        metalness: 0.04
+      }),
+      ceiling: new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: withRepeat(acoustic, 20, 8),
+        roughness: 0.85,
+        metalness: 0.01
+      }),
       cobaltAccent: new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.45, metalness: 0.15 }),
       darkMetal: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.35 }),
       stainless: new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.25, metalness: 0.8 }),
-      wood: new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.7 }),
+      wood: new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: withRepeat(woodGrain, 2, 1.5),
+        roughness: 0.5,
+        metalness: 0.03
+      }),
       stairConcrete: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 }),
       stairNosing: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6, metalness: 0.2 }),
       glass: new THREE.MeshPhysicalMaterial({
@@ -152,22 +191,35 @@ export class BuildingBuilder {
   }
 
   addTwoToneTrim({ x, baseY, z, w, d }) {
+    // Panel bawah wainscoting (tinggi 1.05 unit, warna #cfd6e0)
     this.createBox({
       x,
-      y: baseY + 0.55,
+      y: baseY + 0.525,
       z,
       w: w + 0.02,
-      h: 1.1,
+      h: 1.05,
       d: d + 0.02,
       material: this.materials.wallLower,
       occluder: false
     });
+    // List pembatas tipis di atas wainscoting
     this.createBox({
       x,
-      y: baseY + 0.05,
+      y: baseY + 1.07,
       z,
       w: w + 0.03,
-      h: 0.1,
+      h: 0.045,
+      d: d + 0.03,
+      material: this.materials.wainscotCap,
+      occluder: false
+    });
+    // Plint lantai (baseboard #475569, tinggi 0.12, tebal +0.03)
+    this.createBox({
+      x,
+      y: baseY + 0.06,
+      z,
+      w: w + 0.03,
+      h: 0.12,
       d: d + 0.03,
       material: this.materials.baseboard,
       occluder: false
@@ -198,24 +250,27 @@ export class BuildingBuilder {
     // Pelat Lantai 2 (y = 4) dengan bukaan void Tangga U (X: 15.6..23.0, Z: -0.4..5.0)
     const y2Slab = h - t / 2;
     // Bagian utama X: -23..15.6, Z: -10..5
+    const mainLt2W = STAIRS_U.ENTRY_X - BUILDING.MIN_X;
     this.createBox({
       x: (BUILDING.MIN_X + STAIRS_U.ENTRY_X) / 2,
       y: y2Slab,
       z: centerZ,
-      w: STAIRS_U.ENTRY_X - BUILDING.MIN_X,
+      w: mainLt2W,
       h: t,
       d: depth,
-      material: this.materials.floor
+      material: createTiledPBRMaterial('tile', mainLt2W, depth)
     });
     // Bagian utara di belakang tangga X: 15.6..23, Z: -10..-0.4
+    const backLt2W = BUILDING.MAX_X - STAIRS_U.ENTRY_X;
+    const backLt2D = STAIRS_U.FLIGHT2_MIN_Z - BUILDING.MIN_Z;
     this.createBox({
       x: (STAIRS_U.ENTRY_X + BUILDING.MAX_X) / 2,
       y: y2Slab,
       z: (BUILDING.MIN_Z + STAIRS_U.FLIGHT2_MIN_Z) / 2,
-      w: BUILDING.MAX_X - STAIRS_U.ENTRY_X,
+      w: backLt2W,
       h: t,
-      d: STAIRS_U.FLIGHT2_MIN_Z - BUILDING.MIN_Z,
-      material: this.materials.floor
+      d: backLt2D,
+      material: createTiledPBRMaterial('tile', backLt2W, backLt2D)
     });
 
     // Atap gedung (y = 8..8.3)
@@ -519,12 +574,13 @@ export class BuildingBuilder {
     const centerZ = (minZ + maxZ) / 2; // 9
 
     // 1. Pelat Lantai 1, Lantai 2, dan Atap untuk Sayap Fasilitas Selatan
-    this.createBox({ x: 0, y: -t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: this.materials.floor });
-    this.createBox({ x: 0, y: h - t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: this.materials.floor });
+    const facTileMat = createTiledPBRMaterial('tile', wingW, wingD);
+    this.createBox({ x: 0, y: -t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: facTileMat });
+    this.createBox({ x: 0, y: h - t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: facTileMat });
     this.createBox({ x: 0, y: hTotal + t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: this.materials.ceiling });
 
-    // 2. Dinding Luar Barat (X = -15), Timur (X = +15), Sekat Tengah (X = 0), dan Selatan (Z = +13)
-    for (const wx of [minX - wt / 2, 0, maxX + wt / 2]) {
+    // 2. Dinding Luar Barat (X = -15), Sekat Tengah (X = 0), dan Timur (berhenti rapat di X = +15.0)
+    for (const wx of [minX + wt / 2, 0, maxX - wt / 2]) {
       this.createBox({
         x: wx,
         y: hTotal / 2,
@@ -687,6 +743,21 @@ export class BuildingBuilder {
       this.group.add(plaque);
 
       this.buildFacilityInterior(fac, baseY);
+
+      // Lantai PBR wood_floor untuk Kafe Kampus, Ruang Administrasi, Perpustakaan Mini, dan Ruang Rapat
+      const fw = rx2 - rx1 - 0.3;
+      const fd = ZONES.FACILITY_MAX_Z - ZONES.FACILITY_MIN_Z - 0.3;
+      const facWoodMat = createTiledPBRMaterial('wood_floor', fw, fd, { polygonOffset: true });
+      this.createBox({
+        x: (rx1 + rx2) / 2,
+        y: baseY + 0.008,
+        z: centerZ,
+        w: fw,
+        h: 0.012,
+        d: fd,
+        material: facWoodMat,
+        occluder: false
+      });
     }
   }
 
@@ -862,7 +933,7 @@ export class BuildingBuilder {
       this.addFurniture(createChair(0x334155), { x: 10.15, y: baseY, z: 9.2, rotY: -Math.PI / 2 });
 
       this.addFurniture(createWhiteboard(3.4), {
-        x: 14.8,
+        x: 14.68,
         y: baseY + 1.85,
         z: 9.2,
         rotY: -Math.PI / 2
@@ -881,7 +952,7 @@ export class BuildingBuilder {
   }
 
   buildFoyerAndLounge() {
-    // Lt 1 Foyer: Meja Resepsionis modern di sisi utara (bebas dari spawn & Pintu KELUAR)
+    // Lt 1 Foyer: Meja Resepsionis modern di sisi utara + aksen dinding Wood Slat di belakangnya
     this.addFurniture(createReceptionDesk(), {
       x: -18.5,
       y: 0,
@@ -890,6 +961,28 @@ export class BuildingBuilder {
       colliderW: 2.8,
       colliderD: 0.85,
       label: 'foyer-reception'
+    });
+    this.createBox({
+      x: -18.5,
+      y: 2.0,
+      z: -9.88,
+      w: 4.4,
+      h: 3.7,
+      d: 0.06,
+      material: this.materials.woodSlat,
+      occluder: false
+    });
+
+    // Lt 2 Lounge: aksen dinding Wood Slat di belakang Set Sofa Utama
+    this.createBox({
+      x: -19.0,
+      y: BUILDING.FLOOR_HEIGHT + 2.0,
+      z: -9.88,
+      w: 4.4,
+      h: 3.7,
+      d: 0.06,
+      material: this.materials.woodSlat,
+      occluder: false
     });
   }
 
@@ -1134,24 +1227,23 @@ export class BuildingBuilder {
     const doorW = BUILDING.DOOR_WIDTH; // 2.2m
     const doorH = BUILDING.DOOR_HEIGHT; // 2.8m
 
-    const roomFloorMat = new THREE.MeshStandardMaterial({
-      color: room.color,
-      roughness: 0.72
-    });
+    // Lantai PBR wood_floor di dalam kelas C1-C6 (tegas tanpa Z-fighting)
+    const rw = maxX - minX - 0.28;
+    const rd = maxZ - minZ - 0.28;
+    const roomFloorMat = createTiledPBRMaterial('wood_floor', rw, rd, { polygonOffset: true });
 
-    // Karpet lantai ruangan
     this.createBox({
       x: (minX + maxX) / 2,
-      y: baseY + 0.015,
+      y: baseY + 0.008,
       z: (minZ + maxZ) / 2,
-      w: maxX - minX - 0.4,
-      h: 0.03,
-      d: maxZ - minZ - 0.4,
+      w: rw,
+      h: 0.012,
+      d: rd,
       material: roomFloorMat,
       occluder: false
     });
 
-    // Dinding partisi Barat & Timur antar kelas (Z: -7..0)
+    // Dinding partisi Barat & Timur antar kelas (Z: -10..0) + wainscoting & plint lantai
     for (const wx of [minX, maxX]) {
       this.createBox({
         x: wx,
@@ -1164,6 +1256,7 @@ export class BuildingBuilder {
         colliderFloor: room.floor,
         label: `${room.code}-wall-${wx}`
       });
+      this.addTwoToneTrim({ x: wx, baseY, z: (minZ + maxZ) / 2, w: wt, d: maxZ - minZ });
     }
 
     // Kolom pemisah aksen Cobalt Blue (#2563EB) di fasad koridor (Z = 0)
@@ -1547,8 +1640,7 @@ export class BuildingBuilder {
   }
 
   /**
-   * Formasi Sofa 1-1-1 di Foyer Lt 1 & Lounge Lt 2.
-   * Sofa koridor selatan (Z = +4.1) dihapus agar tidak menghalangi pintu & kaca Sayap Fasilitas Selatan.
+   * Formasi Sofa 1-1-1 di Foyer Lt 1 & Lounge Lt 2, ditambah tempat sampah & tanaman pot FBX.
    */
   buildFbxDecorations() {
     // 1. Foyer Lantai 1 (Y = 0): 1 set menghadap -X (sofadouble membelakangi dinding sekat C1)
@@ -1568,6 +1660,75 @@ export class BuildingBuilder {
       rotationY: 0,
       carpetSize: 2.8
     });
+
+    const props = [];
+
+    // 3. Tempat Sampah Besar (Trashcan_Green.fbx, targetHeight 0.85) — HANYA 2 unit (dekat Tangga U Lt 1 & Lt 2)
+    props.push({ file: 'Trashcan_Green.fbx', targetHeight: 0.85, x: 14.2, y: 0, z: 4.2, rotY: 0 });
+    props.push({ file: 'Trashcan_Green.fbx', targetHeight: 0.85, x: 14.2, y: BUILDING.FLOOR_HEIGHT, z: 4.2, rotY: 0 });
+
+    // 4. Tempat Sampah Kecil (Trashcan_Cylindric.fbx, targetHeight 0.70) — 8 unit total
+    // 6 unit di dalam C1-C6 (Z = -0.8, tergeser +1.8 dari tengah pintu)
+    for (const room of ROOM_LAYOUTS) {
+      const baseY = room.floor === 1 ? 0 : BUILDING.FLOOR_HEIGHT;
+      props.push({
+        file: 'Trashcan_Cylindric.fbx',
+        targetHeight: 0.70,
+        x: room.door.x + 1.8,
+        y: baseY,
+        z: -0.8,
+        rotY: 0
+      });
+    }
+    // 1 unit di Kafe Kampus (Lt 1) samping meja counter & 1 unit di Perpustakaan Mini (Lt 2) dekat pintu masuk
+    props.push({ file: 'Trashcan_Cylindric.fbx', targetHeight: 0.70, x: -8.5, y: 0, z: 11.4, rotY: 0 });
+    props.push({ file: 'Trashcan_Cylindric.fbx', targetHeight: 0.70, x: -5.5, y: BUILDING.FLOOR_HEIGHT, z: 5.7, rotY: 0 });
+
+    // 5. Tanaman Pot (Houseplant_1: 1.25, Houseplant_7: 1.15, Houseplant_8: 1.30) — jauh dari tempat sampah
+    // Foyer Lt 1 (2 pot) & Lounge Lt 2 (2 pot)
+    props.push({ file: 'Houseplant_1.fbx', targetHeight: 1.25, x: -21.8, y: 0, z: -8.8, rotY: 0.3 });
+    props.push({ file: 'Houseplant_7.fbx', targetHeight: 1.15, x: -15.9, y: 0, z: -8.8, rotY: 1.1 });
+    props.push({ file: 'Houseplant_1.fbx', targetHeight: 1.25, x: -21.8, y: BUILDING.FLOOR_HEIGHT, z: -8.8, rotY: 0.4 });
+    props.push({ file: 'Houseplant_8.fbx', targetHeight: 1.30, x: -15.9, y: BUILDING.FLOOR_HEIGHT, z: -8.8, rotY: 1.5 });
+
+    // Ruang Kelas C1-C6 (masing-masing 1 pot di pojok belakang Z = -9.2)
+    const roomPlantMap = {
+      C1: { file: 'Houseplant_8.fbx', targetHeight: 1.30 },
+      C2: { file: 'Houseplant_1.fbx', targetHeight: 1.25 },
+      C3: { file: 'Houseplant_7.fbx', targetHeight: 1.15 },
+      C4: { file: 'Houseplant_7.fbx', targetHeight: 1.15 },
+      C5: { file: 'Houseplant_8.fbx', targetHeight: 1.30 },
+      C6: { file: 'Houseplant_1.fbx', targetHeight: 1.25 }
+    };
+    ROOM_LAYOUTS.forEach((room, idx) => {
+      const baseY = room.floor === 1 ? 0 : BUILDING.FLOOR_HEIGHT;
+      const cfg = roomPlantMap[room.code];
+      if (!cfg) return;
+      props.push({
+        file: cfg.file,
+        targetHeight: cfg.targetHeight,
+        x: room.bounds.maxX - 0.85,
+        y: baseY,
+        z: -9.2,
+        rotY: idx * 0.6
+      });
+    });
+
+    // Kafe Kampus Lt 1 (1 pot dekat jendela) & Ruang Rapat Lt 2 (1 pot di sudut)
+    props.push({ file: 'Houseplant_7.fbx', targetHeight: 1.15, x: -1.0, y: 0, z: 12.1, rotY: 0.8 });
+    props.push({ file: 'Houseplant_8.fbx', targetHeight: 1.30, x: 1.1, y: BUILDING.FLOOR_HEIGHT, z: 12.1, rotY: 0.5 });
+
+    for (const p of props) {
+      loadAndFitModel(p.file, {
+        targetHeight: p.targetHeight,
+        position: { x: p.x, y: p.y, z: p.z },
+        rotationY: p.rotY
+      })
+        .then((model) => {
+          this.group.add(model);
+        })
+        .catch(() => {});
+    }
   }
 
   buildCeilingLedPanels() {
@@ -1575,16 +1736,22 @@ export class BuildingBuilder {
     const yLt1 = BUILDING.FLOOR_HEIGHT - BUILDING.SLAB_THICKNESS - 0.02;
     const yLt2 = BUILDING.FLOOR_HEIGHT * 2 - 0.02;
 
+    // Lantai 1: HANYA sampai X <= 11 (berhenti sebelum lubang Tangga U di X >= 15)
+    for (const x of [-19, -13, -7, -1, 5, 11]) {
+      panels.push({ x, y: yLt1, z: 2.5 });
+    }
+    // Lantai 2 (plafon atap Y = 8): sepanjang koridor + 1 lampu di atas Ruang Tangga U
+    for (const x of [-19, -13, -7, -1, 5, 11]) {
+      panels.push({ x, y: yLt2, z: 2.5 });
+    }
+    panels.push({ x: 19, y: yLt2, z: 2.2 });
+
     for (const y of [yLt1, yLt2]) {
-      // Koridor Utama & Foyer/Lounge (Z = 2.5)
-      for (let x = -19; x <= 19; x += 6) {
-        panels.push({ x, y, z: 2.5 });
-      }
       // Di dalam setiap kelas 10x10 (Z = -5.0)
       for (const x of [-10, 0, 10]) {
         panels.push({ x, y, z: -5.0 });
       }
-      // Di dalam 4 ruangan fasilitas selatan (Z = +9.0)
+      // Di dalam 4 ruangan fasilitas selatan (Z = +9.0, X strictly within -15..+15)
       for (const x of [-10, -5, 5, 10]) {
         panels.push({ x, y, z: 9.0 });
       }

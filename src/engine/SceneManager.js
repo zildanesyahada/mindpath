@@ -51,12 +51,12 @@ export class SceneManager {
   }
 
   setupLighting() {
-    // Ambient ringan sebagai pelengkap RoomEnvironment
-    const ambient = new THREE.AmbientLight(0xffffff, 0.35);
+    // Ambient & Hemisphere diturunkan ~15-20% agar bayangan sudut & tekstur dinding terasa nyata
+    const ambient = new THREE.AmbientLight(0xffffff, 0.25);
     this.scene.add(ambient);
 
     // Hemisphere terang bersih (langit #F8FAFC, lantai #CBD5E1)
-    const hemi = new THREE.HemisphereLight(0xf8fafc, 0xcbd5e1, 0.85);
+    const hemi = new THREE.HemisphereLight(0xf8fafc, 0xcbd5e1, 0.70);
     hemi.position.set(0, 12, 0);
     this.scene.add(hemi);
 
