@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CAMERA_CONFIG, SPAWN_POINT } from '../config/constants.js';
+import { BUILDING, CAMERA_CONFIG, SPAWN_POINT, ZONES } from '../config/constants.js';
 
 /**
  * Kontroler Kamera 3rd-Person Anti-Tembus
@@ -153,22 +153,56 @@ export class CameraController {
     this.rayDir.copy(this.idealOffset).normalize();
 
     if (this.occluders.length > 0) {
-      this.raycaster.set(this.focusPoint, this.rayDir);
+      // Multi-raycast (pusat + 4 offset lateral) agar kamera tidak menembus sudut/tembok ruangan
+      const right = new THREE.Vector3().crossVectors(this.rayDir, new THREE.Vector3(0, 1, 0)).normalize();
+      const up = new THREE.Vector3().crossVectors(right, this.rayDir).normalize();
+      const offsets = [
+        new THREE.Vector3(0, 0, 0),
+        right.clone().multiplyScalar(0.22),
+        right.clone().multiplyScalar(-0.22),
+        up.clone().multiplyScalar(0.18),
+        up.clone().multiplyScalar(-0.18)
+      ];
+
       this.raycaster.near = 0.05;
       this.raycaster.far = CAMERA_CONFIG.DISTANCE;
+      const origin = new THREE.Vector3();
 
-      const hits = this.raycaster.intersectObjects(this.occluders, false);
-      if (hits.length > 0) {
-        finalDistance = Math.max(
-          CAMERA_CONFIG.MIN_DISTANCE,
-          hits[0].distance - CAMERA_CONFIG.WALL_MARGIN
-        );
+      for (const off of offsets) {
+        origin.copy(this.focusPoint).add(off);
+        this.raycaster.set(origin, this.rayDir);
+        const hits = this.raycaster.intersectObjects(this.occluders, false);
+        if (hits.length > 0) {
+          const hitDist = Math.max(
+            CAMERA_CONFIG.MIN_DISTANCE,
+            hits[0].distance - CAMERA_CONFIG.WALL_MARGIN
+          );
+          if (hitDist < finalDistance) {
+            finalDistance = hitDist;
+          }
+        }
       }
     }
 
     const desiredPos = new THREE.Vector3()
       .copy(this.focusPoint)
       .addScaledVector(this.rayDir, finalDistance);
+
+    // Pastikan posisi kamera selalu berada di dalam batas dinding luar bangunan
+    const margin = Math.max(0.25, CAMERA_CONFIG.WALL_MARGIN);
+    const inSouthWingX =
+      desiredPos.x >= ZONES.LEFT_END_X + margin &&
+      desiredPos.x <= ZONES.RIGHT_START_X - margin;
+    const maxZ = inSouthWingX ? ZONES.FACILITY_MAX_Z - margin : BUILDING.MAX_Z - margin;
+    desiredPos.x = Math.max(BUILDING.MIN_X + margin, Math.min(BUILDING.MAX_X - margin, desiredPos.x));
+    desiredPos.z = Math.max(BUILDING.MIN_Z + margin, Math.min(maxZ, desiredPos.z));
+    if (desiredPos.z > BUILDING.MAX_Z - margin) {
+      desiredPos.x = Math.max(
+        ZONES.LEFT_END_X + margin,
+        Math.min(ZONES.RIGHT_START_X - margin, desiredPos.x)
+      );
+    }
+    desiredPos.y = Math.max(0.3, Math.min(BUILDING.FLOOR_HEIGHT * 2 - margin, desiredPos.y));
 
     if (this.transitionAlpha < 1) {
       this.transitionAlpha = Math.min(1, this.transitionAlpha + dt * 2.4);

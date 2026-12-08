@@ -25,12 +25,11 @@ import {
 } from '../world/signage.js';
 import {
   createAcousticCeilingTexture,
-  createPlasterWallTexture,
   createWoodGrainTexture,
   createWoodSlatTexture,
   withRepeat
 } from '../world/proceduralTextures.js';
-import { createTiledPBRMaterial } from '../world/pbrTextures.js';
+import { createTiledPBRMaterial, createWallPBRMaterial } from '../world/pbrTextures.js';
 import { loadAndFitModel } from '../world/modelLoader.js';
 
 const ROOM_SIGN_META = {
@@ -65,22 +64,15 @@ export class BuildingBuilder {
     this.scene.add(this.group);
 
     const acoustic = createAcousticCeilingTexture();
-    const plaster = createPlasterWallTexture();
     const woodGrain = createWoodGrainTexture();
     const woodSlat = createWoodSlatTexture();
 
-    this.baseTextures = { acoustic, plaster, woodGrain, woodSlat };
+    this.baseTextures = { acoustic, woodGrain, woodSlat };
+    this.wallMatCache = new Map();
 
     this.materials = {
       floor: createTiledPBRMaterial('tile', 46, 15),
-      wallUpper: new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: withRepeat(plaster.map, 3, 2),
-        bumpMap: withRepeat(plaster.bumpMap, 3, 2),
-        bumpScale: 0.04,
-        roughness: 0.92,
-        metalness: 0.01
-      }),
+      wallUpper: createWallPBRMaterial(10, 4),
       wallLower: new THREE.MeshStandardMaterial({ color: 0xcfd6e0, roughness: 0.78 }),
       wainscotCap: new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.6, metalness: 0.1 }),
       baseboard: new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.2 }),
@@ -160,6 +152,16 @@ export class BuildingBuilder {
     }
   }
 
+  getWallMaterial(w, h, d) {
+    const len = Number(Math.max(w, d).toFixed(2));
+    const ht = Number(h.toFixed(2));
+    const key = `${len}x${ht}`;
+    if (!this.wallMatCache.has(key)) {
+      this.wallMatCache.set(key, createWallPBRMaterial(len, ht));
+    }
+    return this.wallMatCache.get(key);
+  }
+
   createBox({
     x,
     y,
@@ -172,7 +174,10 @@ export class BuildingBuilder {
     colliderFloor = null,
     label = ''
   }) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+    const resolvedMaterial = material === this.materials.wallUpper
+      ? this.getWallMaterial(w, h, d)
+      : material;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), resolvedMaterial);
     mesh.position.set(x, y, z);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
@@ -191,36 +196,36 @@ export class BuildingBuilder {
   }
 
   addTwoToneTrim({ x, baseY, z, w, d }) {
-    // Panel bawah wainscoting (tinggi 1.05 unit, warna #cfd6e0)
+    // Panel bawah wainscoting (tinggi 1.05 unit, warna #cfd6e0, offset 0.02 per sisi)
     this.createBox({
       x,
       y: baseY + 0.525,
       z,
-      w: w + 0.02,
+      w: w + 0.04,
       h: 1.05,
-      d: d + 0.02,
+      d: d + 0.04,
       material: this.materials.wallLower,
       occluder: false
     });
-    // List pembatas tipis di atas wainscoting
+    // List pembatas tipis di atas wainscoting (offset 0.025 per sisi)
     this.createBox({
       x,
       y: baseY + 1.07,
       z,
-      w: w + 0.03,
+      w: w + 0.05,
       h: 0.045,
-      d: d + 0.03,
+      d: d + 0.05,
       material: this.materials.wainscotCap,
       occluder: false
     });
-    // Plint lantai (baseboard #475569, tinggi 0.12, tebal +0.03)
+    // Plint lantai (baseboard #475569, tinggi 0.12, offset 0.025 per sisi)
     this.createBox({
       x,
       y: baseY + 0.06,
       z,
-      w: w + 0.03,
+      w: w + 0.05,
       h: 0.12,
-      d: d + 0.03,
+      d: d + 0.05,
       material: this.materials.baseboard,
       occluder: false
     });
@@ -248,39 +253,64 @@ export class BuildingBuilder {
     });
 
     // Pelat Lantai 2 (y = 4) dengan bukaan void Tangga U (X: 15.6..23.0, Z: -0.4..5.0)
+    // Dipotong tepat di sisi koridor dinding tangga (X = 14.87, berjarak 0.26 dari permukaan dalam tangga X = 15.13)
     const y2Slab = h - t / 2;
-    // Bagian utama X: -23..15.6, Z: -10..5
-    const mainLt2W = STAIRS_U.ENTRY_X - BUILDING.MIN_X;
+    const inset = 0.06;
+    const stairWallOuterX = ZONES.RIGHT_START_X - wt / 2; // 14.87 (0.26 unit dari X=15.13)
+    const mainLt2MinX = BUILDING.MIN_X + inset;
+    const mainLt2MaxX = stairWallOuterX;
+    const mainLt2MinZ = BUILDING.MIN_Z + inset;
+    const mainLt2MaxZ = BUILDING.MAX_Z;
+    const mainLt2W = mainLt2MaxX - mainLt2MinX;
+    const mainLt2D = mainLt2MaxZ - mainLt2MinZ;
     this.createBox({
-      x: (BUILDING.MIN_X + STAIRS_U.ENTRY_X) / 2,
+      x: (mainLt2MinX + mainLt2MaxX) / 2,
       y: y2Slab,
-      z: centerZ,
+      z: (mainLt2MinZ + mainLt2MaxZ) / 2,
       w: mainLt2W,
       h: t,
-      d: depth,
-      material: createTiledPBRMaterial('tile', mainLt2W, depth)
+      d: mainLt2D,
+      material: createTiledPBRMaterial('tile', mainLt2W, mainLt2D)
     });
-    // Bagian utara di belakang tangga X: 15.6..23, Z: -10..-0.4
-    const backLt2W = BUILDING.MAX_X - STAIRS_U.ENTRY_X;
-    const backLt2D = STAIRS_U.FLIGHT2_MIN_Z - BUILDING.MIN_Z;
+    // Jembatan lantai di ambang pintu keluar Flight 2 Tangga U (X: 14.87..15.6, Z: -0.38..1.78)
+    const stairBridgeW = STAIRS_U.ENTRY_X - mainLt2MaxX;
+    const stairBridgeMinZ = STAIRS_U.FLIGHT2_MIN_Z + 0.02;
+    const stairBridgeMaxZ = STAIRS_U.FLIGHT2_MAX_Z - 0.02;
+    const stairBridgeD = stairBridgeMaxZ - stairBridgeMinZ;
     this.createBox({
-      x: (STAIRS_U.ENTRY_X + BUILDING.MAX_X) / 2,
+      x: (mainLt2MaxX + STAIRS_U.ENTRY_X) / 2,
       y: y2Slab,
-      z: (BUILDING.MIN_Z + STAIRS_U.FLIGHT2_MIN_Z) / 2,
+      z: (stairBridgeMinZ + stairBridgeMaxZ) / 2,
+      w: stairBridgeW,
+      h: t,
+      d: stairBridgeD,
+      material: createTiledPBRMaterial('tile', stairBridgeW, stairBridgeD)
+    });
+    // Bagian utara di belakang tangga X: 15.6..22.94, Z: -9.94..-0.60 (berjarak 0.20 dari Z=-0.40)
+    const backLt2MaxX = BUILDING.MAX_X - inset;
+    const backLt2MaxZ = STAIRS_U.FLIGHT2_MIN_Z - 0.20;
+    const backLt2W = backLt2MaxX - STAIRS_U.ENTRY_X;
+    const backLt2D = backLt2MaxZ - mainLt2MinZ;
+    this.createBox({
+      x: (STAIRS_U.ENTRY_X + backLt2MaxX) / 2,
+      y: y2Slab,
+      z: (mainLt2MinZ + backLt2MaxZ) / 2,
       w: backLt2W,
       h: t,
       d: backLt2D,
       material: createTiledPBRMaterial('tile', backLt2W, backLt2D)
     });
 
-    // Atap gedung (y = 8..8.3)
+    // Atap gedung (y = 8..8.3), inset 0.06 dari dinding luar Utara, Barat, Timur
+    const roofW = width - inset * 2;
+    const roofD = depth - inset;
     this.createBox({
       x: centerX,
       y: hTotal + t / 2,
-      z: centerZ,
-      w: width,
+      z: (mainLt2MinZ + BUILDING.MAX_Z) / 2,
+      w: roofW,
       h: t,
-      d: depth,
+      d: roofD,
       material: this.materials.ceiling
     });
 
@@ -367,7 +397,7 @@ export class BuildingBuilder {
       h: EXIT_DOOR.height,
       d: EXIT_DOOR.width - 0.2,
       material: this.materials.exitGlow,
-      occluder: false,
+      occluder: true,
       colliderFloor: 1,
       label: 'exit-door-portal'
     });
@@ -438,7 +468,7 @@ export class BuildingBuilder {
       h: 2.1,
       d: 7.9,
       material: this.materials.glass,
-      occluder: false
+      occluder: true
     });
   }
 
@@ -544,6 +574,7 @@ export class BuildingBuilder {
     glassMatrices.forEach((m, i) => glassInst.setMatrixAt(i, m));
     glassInst.instanceMatrix.needsUpdate = true;
     this.group.add(glassInst);
+    this.cameraOccluders.push(glassInst);
 
     const mullionInst = new THREE.InstancedMesh(
       new THREE.BoxGeometry(0.1, winH, wt + 0.04),
@@ -553,6 +584,7 @@ export class BuildingBuilder {
     mullionMatrices.forEach((m, i) => mullionInst.setMatrixAt(i, m));
     mullionInst.instanceMatrix.needsUpdate = true;
     this.group.add(mullionInst);
+    this.cameraOccluders.push(mullionInst);
   }
 
   /**
@@ -574,10 +606,29 @@ export class BuildingBuilder {
     const centerZ = (minZ + maxZ) / 2; // 9
 
     // 1. Pelat Lantai 1, Lantai 2, dan Atap untuk Sayap Fasilitas Selatan
+    // Pelat Lantai 2 & Atap di-inset 0.22 dari Barat/Timur (berjarak >= 0.22 dari permukaan bata tangga X = +15) dan 0.06 dari Selatan
+    const insetX = 0.22;
+    const insetZ = 0.06;
     const facTileMat = createTiledPBRMaterial('tile', wingW, wingD);
     this.createBox({ x: 0, y: -t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: facTileMat });
-    this.createBox({ x: 0, y: h - t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: facTileMat });
-    this.createBox({ x: 0, y: hTotal + t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: this.materials.ceiling });
+    this.createBox({
+      x: 0,
+      y: h - t / 2,
+      z: (minZ + (maxZ - insetZ)) / 2,
+      w: wingW - insetX * 2,
+      h: t,
+      d: wingD - insetZ,
+      material: createTiledPBRMaterial('tile', wingW - insetX * 2, wingD - insetZ)
+    });
+    this.createBox({
+      x: 0,
+      y: hTotal + t / 2,
+      z: (minZ + (maxZ - insetZ)) / 2,
+      w: wingW - insetX * 2,
+      h: t,
+      d: wingD - insetZ,
+      material: this.materials.ceiling
+    });
 
     // 2. Dinding Luar Barat (X = -15), Sekat Tengah (X = 0), dan Timur (berhenti rapat di X = +15.0)
     for (const wx of [minX + wt / 2, 0, maxX - wt / 2]) {
@@ -593,35 +644,41 @@ export class BuildingBuilder {
         label: `fac-wall-x-${wx}`
       });
       for (const baseY of [0, h]) {
-        this.addTwoToneTrim({ x: wx, baseY, z: centerZ, w: wt, d: wingD });
+        if (wx === 0) {
+          this.addTwoToneTrim({ x: wx, baseY, z: centerZ, w: wt, d: wingD });
+        } else {
+          // Trim hanya di sisi dalam ruangan agar tidak menembus keluar ke Ruang Tangga (X=+15)
+          const innerTrimX = wx < 0 ? minX + wt + 0.005 : maxX - wt - 0.005;
+          this.addTwoToneTrim({ x: innerTrimX, baseY, z: centerZ, w: 0.01, d: wingD });
+        }
       }
     }
 
-    // Dinding Selatan luar (Z = +13) dengan jendela lebar berpasangan
+    // Dinding Selatan luar (Z = +13) dengan jendela lebar berpasangan tanpa overlap box
     const southZ = maxZ + wt / 2;
     for (const floor of [1, 2]) {
       const baseY = (floor - 1) * h;
-      this.createBox({
-        x: 0,
-        y: baseY + 0.55,
-        z: southZ,
-        w: wingW,
-        h: 1.1,
-        d: wt,
-        material: this.materials.wallLower,
-        colliderFloor: floor,
-        label: `fac-south-sill-${floor}`
-      });
-      this.createBox({
-        x: 0,
-        y: baseY + 3.55,
-        z: southZ,
-        w: wingW,
-        h: 0.9,
-        d: wt,
-        material: this.materials.wallUpper
-      });
       for (const wx of [-10.5, -4.5, 4.5, 10.5]) {
+        this.createBox({
+          x: wx,
+          y: baseY + 0.55,
+          z: southZ,
+          w: 3.4,
+          h: 1.1,
+          d: wt,
+          material: this.materials.wallLower,
+          colliderFloor: floor,
+          label: `fac-south-sill-${floor}-${wx}`
+        });
+        this.createBox({
+          x: wx,
+          y: baseY + 3.55,
+          z: southZ,
+          w: 3.4,
+          h: 0.9,
+          d: wt,
+          material: this.materials.wallUpper
+        });
         this.createBox({
           x: wx,
           y: baseY + 2.1,
@@ -630,20 +687,24 @@ export class BuildingBuilder {
           h: 2.0,
           d: 0.04,
           material: this.materials.glass,
-          occluder: false
+          occluder: true
         });
       }
-      for (const px of [-13.6, -7.5, 0, 7.5, 13.6]) {
+      for (const [px, pw] of [[-13.6, 2.8], [-7.5, 2.6], [0, 5.6], [7.5, 2.6], [13.6, 2.8]]) {
         this.createBox({
           x: px,
           y: baseY + h / 2,
           z: southZ,
-          w: 2.6,
+          w: pw,
           h,
           d: wt,
-          material: this.materials.wallUpper
+          material: this.materials.wallUpper,
+          colliderFloor: floor,
+          label: `fac-south-pillar-${floor}-${px}`
         });
       }
+      // Collider wajib penuh sepanjang dinding selatan terluar (Z = +13..+14, X: -15..+15) agar anti-tunnel
+      this.collisionSystem.addCenteredCollider(floor, 0, maxZ + 0.5, wingW, 1.0, `fac-outer-south-full-${floor}`);
     }
 
     // 3. Fasad Kaca Koridor (Z = +5) + Plakat Abu-Abu Netral + Interior 4 Ruangan Fasilitas
@@ -750,7 +811,7 @@ export class BuildingBuilder {
       const facWoodMat = createTiledPBRMaterial('wood_floor', fw, fd, { polygonOffset: true });
       this.createBox({
         x: (rx1 + rx2) / 2,
-        y: baseY + 0.008,
+        y: baseY + 0.016,
         z: centerZ,
         w: fw,
         h: 0.012,
@@ -1019,18 +1080,30 @@ export class BuildingBuilder {
     });
     this.collisionSystem.addStairwellCollider(19.0, FLIGHT2_MIN_Z - wt / 2, 8.0, wt, 'stairwell-north');
 
-    // Dinding pemisah di X = 12 (Lt 1 terbuka di Z 2.2..5.0; Lt 2 terbuka di Z -0.4..1.8)
-    // Lt 1 bagian utara (Z: -0.53..2.2)
+    // Dinding pemisah di X = 15 (Lt 1 terbuka di Z 2.2..5.0; Lt 2 terbuka di Z -0.4..1.8)
+    // Lt 1 bagian ambang bawah tangga (Z: -0.53..1.8, tinggi 3.70 agar tepat di bawah pelat jembatan Lt 2)
+    this.createBox({
+      x: ZONES.RIGHT_START_X,
+      y: (h - BUILDING.SLAB_THICKNESS) / 2,
+      z: (-0.53 + FLIGHT2_MAX_Z) / 2,
+      w: wt,
+      h: h - BUILDING.SLAB_THICKNESS,
+      d: FLIGHT2_MAX_Z - (-0.53),
+      material: this.materials.wallUpper,
+      colliderFloor: 1,
+      label: 'stairwell-entry-block-lt1-a'
+    });
+    // Lt 1 bagian antara Z 1.8..2.2 (tinggi penuh 4.0)
     this.createBox({
       x: ZONES.RIGHT_START_X,
       y: h / 2,
-      z: (-0.53 + FLIGHT1_MIN_Z) / 2,
+      z: (FLIGHT2_MAX_Z + FLIGHT1_MIN_Z) / 2,
       w: wt,
       h,
-      d: FLIGHT1_MIN_Z - (-0.53),
+      d: FLIGHT1_MIN_Z - FLIGHT2_MAX_Z,
       material: this.materials.wallUpper,
       colliderFloor: 1,
-      label: 'stairwell-entry-block-lt1'
+      label: 'stairwell-entry-block-lt1-b'
     });
     // Lt 2 bagian selatan (Z: 1.8..5.13)
     this.createBox({
@@ -1234,7 +1307,7 @@ export class BuildingBuilder {
 
     this.createBox({
       x: (minX + maxX) / 2,
-      y: baseY + 0.008,
+      y: baseY + 0.016,
       z: (minZ + maxZ) / 2,
       w: rw,
       h: 0.012,

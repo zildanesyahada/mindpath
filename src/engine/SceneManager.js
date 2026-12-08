@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { setPBRAnisotropy } from '../world/pbrTextures.js';
 
 /**
  * SceneManager
@@ -31,6 +32,7 @@ export class SceneManager {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    setPBRAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
     this.container.appendChild(this.renderer.domElement);
 
     this.setupEnvironment();
