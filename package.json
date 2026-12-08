@@ -1,0 +1,19 @@
+{
+  "name": "mindpath-academy-3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MindPath Academy 3D - 3D Educational Exploration & Interactive Career Assessment (RIASEC + Profile Matching)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:spk": "node tests/verifyProfileMatching.js"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

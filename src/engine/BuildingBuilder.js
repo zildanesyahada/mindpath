@@ -1,0 +1,1608 @@
+import * as THREE from 'three';
+import {
+  BUILDING,
+  EXIT_DOOR,
+  FACILITY_ROOMS,
+  ROOM_LAYOUTS,
+  STAIRS_U,
+  ZONES
+} from '../config/constants.js';
+import {
+  createChair,
+  createEasel,
+  createFilingCabinet,
+  createLoungeSet,
+  createOfficeDeskWithPC,
+  createReceptionDesk,
+  createStudentDesk,
+  createWhiteboard,
+  createWorkbench
+} from '../world/furniture.js';
+import {
+  createHangingSign,
+  createWallPlaque,
+  updateSignStatus
+} from '../world/signage.js';
+import { loadAndFitModel } from '../world/modelLoader.js';
+
+const ROOM_SIGN_META = {
+  C1: { title: 'Bengkel Teknik', riasecLabel: 'Realistic • Praktik & Alat' },
+  C2: { title: 'Lab Sains & IT', riasecLabel: 'Investigative • Riset & IT' },
+  C3: { title: 'Studio Kreatif', riasecLabel: 'Artistic • Desain & Kreatif' },
+  C4: { title: 'Pusat Sosial', riasecLabel: 'Social • Konseling & Empati' },
+  C5: { title: 'Kantor Bisnis', riasecLabel: 'Enterprising • Bisnis & Media' },
+  C6: { title: 'Kantor Keuangan', riasecLabel: 'Conventional • Arsip & Keuangan' }
+};
+
+/**
+ * Membangun gedung kampus Linear Campus Wing (2 Lantai):
+ * - X: -20..+20 (40m), Z: -7..+5 (12m), Lt 1 Y=0..4, Lt 2 Y=4..8
+ * - Zona Kiri (-20..-12): Foyer & Pintu KELUAR (Lt 1), Student Lounge (Lt 2)
+ * - Zona Tengah (-12..+12): 3 Kelas Kontinu C1-C3 / C4-C6 (Z: -7..0) + Koridor Utama (Z: 0..5)
+ * - Zona Kanan (+12..+20): Ruang Tangga Beton Bentuk U (Mid-landing Y=2)
+ */
+export class BuildingBuilder {
+  /**
+   * @param {THREE.Scene} scene
+   * @param {import('./CollisionSystem.js').CollisionSystem} collisionSystem
+   */
+  constructor(scene, collisionSystem) {
+    this.scene = scene;
+    this.collisionSystem = collisionSystem;
+    /** @type {THREE.Object3D[]} */
+    this.cameraOccluders = [];
+    /** @type {Map<string, { plaque?: THREE.Group }>} */
+    this.roomSigns = new Map();
+    this.group = new THREE.Group();
+    this.scene.add(this.group);
+
+    this.materials = {
+      floor: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.08 }),
+      wallUpper: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.88 }),
+      wallLower: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 }),
+      baseboard: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.2 }),
+      ceiling: new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9 }),
+      cobaltAccent: new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.45, metalness: 0.15 }),
+      darkMetal: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.35 }),
+      stainless: new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.25, metalness: 0.8 }),
+      wood: new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.7 }),
+      stairConcrete: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 }),
+      stairNosing: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6, metalness: 0.2 }),
+      glass: new THREE.MeshPhysicalMaterial({
+        color: 0xe0f2fe,
+        transparent: true,
+        opacity: 0.25,
+        roughness: 0.1,
+        metalness: 0.05,
+        side: THREE.DoubleSide
+      }),
+      ledPanel: new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0xffffff,
+        emissiveIntensity: 1.2,
+        roughness: 0.2
+      }),
+      exitGlow: new THREE.MeshStandardMaterial({
+        color: 0x10b981,
+        emissive: 0x059669,
+        emissiveIntensity: 0.7,
+        roughness: 0.3
+      })
+    };
+  }
+
+  build() {
+    this.buildSlabsAndPerimeter();
+    this.buildOuterCorridorFacade();
+    this.buildSouthFacilityWing();
+    this.buildFoyerAndLounge();
+    this.buildUStairwell();
+    this.buildCeilingLedPanels();
+
+    for (const room of ROOM_LAYOUTS) {
+      this.buildClassroom(room);
+      this.buildRoomFurniture(room);
+    }
+
+    this.buildFbxDecorations();
+
+    return { cameraOccluders: this.cameraOccluders };
+  }
+
+  /**
+   * Memperbarui status plakat dinding ruangan (Cobalt Blue -> Hijau + "SELESAI ✓").
+   * @param {string} roomCode
+   * @param {boolean} isCompleted
+   */
+  setRoomCompleted(roomCode, isCompleted) {
+    const entry = this.roomSigns.get(roomCode);
+    if (entry?.plaque) {
+      updateSignStatus(entry.plaque, isCompleted);
+    }
+  }
+
+  createBox({
+    x,
+    y,
+    z,
+    w,
+    h,
+    d,
+    material,
+    occluder = true,
+    colliderFloor = null,
+    label = ''
+  }) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+    mesh.position.set(x, y, z);
+    mesh.receiveShadow = true;
+    mesh.castShadow = true;
+    this.group.add(mesh);
+
+    if (occluder) {
+      this.cameraOccluders.push(mesh);
+    }
+    if (colliderFloor === 1 || colliderFloor === 2) {
+      this.collisionSystem.addCenteredCollider(colliderFloor, x, z, w, d, label);
+    } else if (colliderFloor === 'both') {
+      this.collisionSystem.addCenteredCollider(1, x, z, w, d, label);
+      this.collisionSystem.addCenteredCollider(2, x, z, w, d, label);
+    }
+    return mesh;
+  }
+
+  addTwoToneTrim({ x, baseY, z, w, d }) {
+    this.createBox({
+      x,
+      y: baseY + 0.55,
+      z,
+      w: w + 0.02,
+      h: 1.1,
+      d: d + 0.02,
+      material: this.materials.wallLower,
+      occluder: false
+    });
+    this.createBox({
+      x,
+      y: baseY + 0.05,
+      z,
+      w: w + 0.03,
+      h: 0.1,
+      d: d + 0.03,
+      material: this.materials.baseboard,
+      occluder: false
+    });
+  }
+
+  buildSlabsAndPerimeter() {
+    const width = BUILDING.MAX_X - BUILDING.MIN_X; // 40
+    const depth = BUILDING.MAX_Z - BUILDING.MIN_Z; // 12
+    const centerX = (BUILDING.MIN_X + BUILDING.MAX_X) / 2; // 0
+    const centerZ = (BUILDING.MIN_Z + BUILDING.MAX_Z) / 2; // -1
+    const t = BUILDING.SLAB_THICKNESS;
+    const wt = BUILDING.WALL_THICKNESS;
+    const h = BUILDING.FLOOR_HEIGHT; // 4.0
+    const hTotal = h * 2; // 8.0
+
+    // Pelat Lantai 1 (y = 0)
+    this.createBox({
+      x: centerX,
+      y: -t / 2,
+      z: centerZ,
+      w: width,
+      h: t,
+      d: depth,
+      material: this.materials.floor
+    });
+
+    // Pelat Lantai 2 (y = 4) dengan bukaan void Tangga U (X: 15.6..23.0, Z: -0.4..5.0)
+    const y2Slab = h - t / 2;
+    // Bagian utama X: -23..15.6, Z: -10..5
+    this.createBox({
+      x: (BUILDING.MIN_X + STAIRS_U.ENTRY_X) / 2,
+      y: y2Slab,
+      z: centerZ,
+      w: STAIRS_U.ENTRY_X - BUILDING.MIN_X,
+      h: t,
+      d: depth,
+      material: this.materials.floor
+    });
+    // Bagian utara di belakang tangga X: 15.6..23, Z: -10..-0.4
+    this.createBox({
+      x: (STAIRS_U.ENTRY_X + BUILDING.MAX_X) / 2,
+      y: y2Slab,
+      z: (BUILDING.MIN_Z + STAIRS_U.FLIGHT2_MIN_Z) / 2,
+      w: BUILDING.MAX_X - STAIRS_U.ENTRY_X,
+      h: t,
+      d: STAIRS_U.FLIGHT2_MIN_Z - BUILDING.MIN_Z,
+      material: this.materials.floor
+    });
+
+    // Atap gedung (y = 8..8.3)
+    this.createBox({
+      x: centerX,
+      y: hTotal + t / 2,
+      z: centerZ,
+      w: width,
+      h: t,
+      d: depth,
+      material: this.materials.ceiling
+    });
+
+    // Dinding Utara belakang kelas (Z = -7, Lt 1 & Lt 2)
+    this.createBox({
+      x: centerX,
+      y: hTotal / 2,
+      z: BUILDING.MIN_Z - wt / 2,
+      w: width,
+      h: hTotal,
+      d: wt,
+      material: this.materials.wallUpper,
+      colliderFloor: 'both',
+      label: 'outer-north'
+    });
+
+    // Dinding Timur ujung Ruang Tangga (X = +20, Lt 1 & Lt 2)
+    this.createBox({
+      x: BUILDING.MAX_X + wt / 2,
+      y: hTotal / 2,
+      z: centerZ,
+      w: wt,
+      h: hTotal,
+      d: depth,
+      material: this.materials.wallUpper,
+      colliderFloor: 'both',
+      label: 'outer-east'
+    });
+
+    for (const baseY of [0, h]) {
+      this.addTwoToneTrim({ x: centerX, baseY, z: BUILDING.MIN_Z - wt / 2, w: width, d: wt });
+      this.addTwoToneTrim({ x: BUILDING.MAX_X + wt / 2, baseY, z: centerZ, w: wt, d: depth });
+    }
+
+    // Dinding Barat ujung Foyer / Lounge (X = -20)
+    const wallX = BUILDING.MIN_X - wt / 2;
+    // Lt 1: celah Pintu KELUAR di Z = 1.5 (width 2.4 -> Z in [0.3, 2.7])
+    const exitMinZ = EXIT_DOOR.z - EXIT_DOOR.width / 2;
+    const exitMaxZ = EXIT_DOOR.z + EXIT_DOOR.width / 2;
+    const southSegD = BUILDING.MAX_Z - exitMaxZ;
+    const northSegD = exitMinZ - BUILDING.MIN_Z;
+
+    this.createBox({
+      x: wallX,
+      y: h / 2,
+      z: BUILDING.MIN_Z + northSegD / 2,
+      w: wt,
+      h,
+      d: northSegD,
+      material: this.materials.wallUpper,
+      colliderFloor: 1,
+      label: 'west-foyer-n'
+    });
+    this.addTwoToneTrim({ x: wallX, baseY: 0, z: BUILDING.MIN_Z + northSegD / 2, w: wt, d: northSegD });
+
+    this.createBox({
+      x: wallX,
+      y: h / 2,
+      z: BUILDING.MAX_Z - southSegD / 2,
+      w: wt,
+      h,
+      d: southSegD,
+      material: this.materials.wallUpper,
+      colliderFloor: 1,
+      label: 'west-foyer-s'
+    });
+    this.addTwoToneTrim({ x: wallX, baseY: 0, z: BUILDING.MAX_Z - southSegD / 2, w: wt, d: southSegD });
+
+    // Ambang atas Pintu KELUAR
+    this.createBox({
+      x: wallX,
+      y: EXIT_DOOR.height + (h - EXIT_DOOR.height) / 2,
+      z: EXIT_DOOR.z,
+      w: wt,
+      h: h - EXIT_DOOR.height,
+      d: EXIT_DOOR.width,
+      material: this.materials.wallUpper
+    });
+    this.createBox({
+      x: BUILDING.MIN_X + 0.04,
+      y: EXIT_DOOR.height / 2,
+      z: EXIT_DOOR.z,
+      w: 0.1,
+      h: EXIT_DOOR.height,
+      d: EXIT_DOOR.width - 0.2,
+      material: this.materials.exitGlow,
+      occluder: false,
+      colliderFloor: 1,
+      label: 'exit-door-portal'
+    });
+
+    // Papan Gantung Plafon di atas Pintu KELUAR (Foyer Lt 1)
+    const exitSign = createHangingSign({
+      code: 'KELUAR',
+      title: 'PINTU KELUAR',
+      arrow: '←',
+      accentColor: '#16A34A',
+      width: 2.3,
+      height: 0.58,
+      rodLength: 0.45
+    });
+    exitSign.position.set(BUILDING.MIN_X + 0.85, 3.15, EXIT_DOOR.z);
+    exitSign.rotation.y = Math.PI / 2;
+    this.group.add(exitSign);
+
+    // Lt 2 Dinding Barat (Student Lounge berjendela besar Z: -5.5..+2.5)
+    this.createBox({
+      x: wallX,
+      y: h + h / 2,
+      z: (BUILDING.MIN_Z + -5.5) / 2,
+      w: wt,
+      h,
+      d: -5.5 - BUILDING.MIN_Z,
+      material: this.materials.wallUpper,
+      colliderFloor: 2,
+      label: 'west-lounge-n'
+    });
+    this.createBox({
+      x: wallX,
+      y: h + h / 2,
+      z: (2.5 + BUILDING.MAX_Z) / 2,
+      w: wt,
+      h,
+      d: BUILDING.MAX_Z - 2.5,
+      material: this.materials.wallUpper,
+      colliderFloor: 2,
+      label: 'west-lounge-s'
+    });
+    // Parapet bawah & atas jendela Lounge
+    this.createBox({
+      x: wallX,
+      y: h + 0.55,
+      z: -1.5,
+      w: wt,
+      h: 1.1,
+      d: 8.0,
+      material: this.materials.wallLower,
+      colliderFloor: 2,
+      label: 'west-lounge-sill'
+    });
+    this.createBox({
+      x: wallX,
+      y: h + 3.6,
+      z: -1.5,
+      w: wt,
+      h: 0.8,
+      d: 8.0,
+      material: this.materials.wallUpper
+    });
+    this.createBox({
+      x: wallX,
+      y: h + 2.15,
+      z: -1.5,
+      w: 0.04,
+      h: 2.1,
+      d: 7.9,
+      material: this.materials.glass,
+      occluder: false
+    });
+  }
+
+  /**
+   * Membangun dinding luar koridor Selatan (Z = +5) untuk Zona Kiri (Foyer/Lounge: X -23..-15)
+   * dan Zona Kanan (Tangga U: X +15..+23) dengan pola jendela ganda.
+   * Area tengah (X: -15..+15) terbuka menuju Sayap Fasilitas Selatan (Z: +5..+13).
+   */
+  buildOuterCorridorFacade() {
+    const wt = BUILDING.WALL_THICKNESS;
+    const h = BUILDING.FLOOR_HEIGHT;
+    const wallZ = BUILDING.MAX_Z + wt / 2;
+
+    const clusterCenters = [-19, 19];
+    const clusterW = 3.2;
+    const panelW = 1.48;
+    const winH = 2.05;
+    const sillH = 1.1;
+
+    const solidSegments = [
+      { minX: -23, maxX: -20.6 },
+      { minX: -17.4, maxX: -15 },
+      { minX: 15, maxX: 17.4 },
+      { minX: 20.6, maxX: 23 }
+    ];
+
+    const glassMatrices = [];
+    const mullionMatrices = [];
+    const dummy = new THREE.Object3D();
+
+    for (const floor of [1, 2]) {
+      const baseY = (floor - 1) * h;
+
+      for (const seg of solidSegments) {
+        const segW = seg.maxX - seg.minX;
+        const segX = (seg.minX + seg.maxX) / 2;
+        this.createBox({
+          x: segX,
+          y: baseY + h / 2,
+          z: wallZ,
+          w: segW,
+          h,
+          d: wt,
+          material: this.materials.wallUpper,
+          colliderFloor: floor,
+          label: `south-solid-${floor}-${segX}`
+        });
+        this.addTwoToneTrim({ x: segX, baseY, z: wallZ, w: segW, d: wt });
+      }
+
+      for (const cx of clusterCenters) {
+        this.createBox({
+          x: cx,
+          y: baseY + sillH / 2,
+          z: wallZ,
+          w: clusterW,
+          h: sillH,
+          d: wt,
+          material: this.materials.wallLower,
+          colliderFloor: floor,
+          label: `south-sill-${floor}-${cx}`
+        });
+        this.createBox({
+          x: cx,
+          y: baseY + 0.05,
+          z: wallZ,
+          w: clusterW + 0.02,
+          h: 0.1,
+          d: wt + 0.02,
+          material: this.materials.baseboard,
+          occluder: false
+        });
+        this.createBox({
+          x: cx,
+          y: baseY + sillH + winH + (h - sillH - winH) / 2,
+          z: wallZ,
+          w: clusterW,
+          h: h - sillH - winH,
+          d: wt,
+          material: this.materials.wallUpper
+        });
+
+        for (const offset of [-0.8, 0.8]) {
+          dummy.position.set(cx + offset, baseY + sillH + winH / 2, wallZ);
+          dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix();
+          glassMatrices.push(dummy.matrix.clone());
+        }
+        for (const mx of [-1.56, 0, 1.56]) {
+          dummy.position.set(cx + mx, baseY + sillH + winH / 2, wallZ);
+          dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix();
+          mullionMatrices.push(dummy.matrix.clone());
+        }
+      }
+    }
+
+    const glassInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(panelW, winH, 0.04),
+      this.materials.glass,
+      glassMatrices.length
+    );
+    glassMatrices.forEach((m, i) => glassInst.setMatrixAt(i, m));
+    glassInst.instanceMatrix.needsUpdate = true;
+    this.group.add(glassInst);
+
+    const mullionInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.1, winH, wt + 0.04),
+      this.materials.darkMetal,
+      mullionMatrices.length
+    );
+    mullionMatrices.forEach((m, i) => mullionInst.setMatrixAt(i, m));
+    mullionInst.instanceMatrix.needsUpdate = true;
+    this.group.add(mullionInst);
+  }
+
+  /**
+   * Membangun Sayap Fasilitas Selatan (X: -15..+15, Z: +5..+13, Lantai 1 & Lantai 2):
+   * Lt 1: Kafe Kampus (bisa dimasuki) & Ruang Admin & Dosen (kaca lebar, pintu tertutup)
+   * Lt 2: Perpustakaan Mini (bisa dimasuki) & Ruang Rapat / Co-Working (bisa dimasuki)
+   */
+  buildSouthFacilityWing() {
+    const t = BUILDING.SLAB_THICKNESS;
+    const wt = BUILDING.WALL_THICKNESS;
+    const h = BUILDING.FLOOR_HEIGHT;
+    const hTotal = h * 2;
+    const minX = ZONES.LEFT_END_X; // -15
+    const maxX = ZONES.RIGHT_START_X; // +15
+    const minZ = ZONES.FACILITY_MIN_Z; // +5
+    const maxZ = ZONES.FACILITY_MAX_Z; // +13
+    const wingW = maxX - minX; // 30
+    const wingD = maxZ - minZ; // 8
+    const centerZ = (minZ + maxZ) / 2; // 9
+
+    // 1. Pelat Lantai 1, Lantai 2, dan Atap untuk Sayap Fasilitas Selatan
+    this.createBox({ x: 0, y: -t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: this.materials.floor });
+    this.createBox({ x: 0, y: h - t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: this.materials.floor });
+    this.createBox({ x: 0, y: hTotal + t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: this.materials.ceiling });
+
+    // 2. Dinding Luar Barat (X = -15), Timur (X = +15), Sekat Tengah (X = 0), dan Selatan (Z = +13)
+    for (const wx of [minX - wt / 2, 0, maxX + wt / 2]) {
+      this.createBox({
+        x: wx,
+        y: hTotal / 2,
+        z: centerZ,
+        w: wt,
+        h: hTotal,
+        d: wingD,
+        material: this.materials.wallUpper,
+        colliderFloor: 'both',
+        label: `fac-wall-x-${wx}`
+      });
+      for (const baseY of [0, h]) {
+        this.addTwoToneTrim({ x: wx, baseY, z: centerZ, w: wt, d: wingD });
+      }
+    }
+
+    // Dinding Selatan luar (Z = +13) dengan jendela lebar berpasangan
+    const southZ = maxZ + wt / 2;
+    for (const floor of [1, 2]) {
+      const baseY = (floor - 1) * h;
+      this.createBox({
+        x: 0,
+        y: baseY + 0.55,
+        z: southZ,
+        w: wingW,
+        h: 1.1,
+        d: wt,
+        material: this.materials.wallLower,
+        colliderFloor: floor,
+        label: `fac-south-sill-${floor}`
+      });
+      this.createBox({
+        x: 0,
+        y: baseY + 3.55,
+        z: southZ,
+        w: wingW,
+        h: 0.9,
+        d: wt,
+        material: this.materials.wallUpper
+      });
+      for (const wx of [-10.5, -4.5, 4.5, 10.5]) {
+        this.createBox({
+          x: wx,
+          y: baseY + 2.1,
+          z: southZ,
+          w: 3.4,
+          h: 2.0,
+          d: 0.04,
+          material: this.materials.glass,
+          occluder: false
+        });
+      }
+      for (const px of [-13.6, -7.5, 0, 7.5, 13.6]) {
+        this.createBox({
+          x: px,
+          y: baseY + h / 2,
+          z: southZ,
+          w: 2.6,
+          h,
+          d: wt,
+          material: this.materials.wallUpper
+        });
+      }
+    }
+
+    // 3. Fasad Kaca Koridor (Z = +5) + Plakat Abu-Abu Netral + Interior 4 Ruangan Fasilitas
+    const doorH = BUILDING.DOOR_HEIGHT;
+    const facadeZ = minZ;
+
+    for (const fac of FACILITY_ROOMS) {
+      const baseY = fac.floor === 1 ? 0 : h;
+      const { minX: rx1, maxX: rx2 } = fac.bounds;
+      const dMinX = fac.door.x - fac.door.width / 2;
+      const dMaxX = fac.door.x + fac.door.width / 2;
+
+      // Segmen partisi kaca kiri & kanan pintu (sill 0.9m + kaca + header atas)
+      for (const [sMin, sMax, tag] of [[rx1, dMinX, 'l'], [dMaxX, rx2, 'r']]) {
+        const sw = sMax - sMin;
+        const sx = (sMin + sMax) / 2;
+        this.createBox({
+          x: sx,
+          y: baseY + 0.45,
+          z: facadeZ,
+          w: sw,
+          h: 0.9,
+          d: wt,
+          material: this.materials.wallLower,
+          colliderFloor: fac.floor,
+          label: `${fac.id}-sill-${tag}`
+        });
+        this.createBox({
+          x: sx,
+          y: baseY + 3.4,
+          z: facadeZ,
+          w: sw,
+          h: 1.2,
+          d: wt,
+          material: this.materials.wallUpper
+        });
+        this.createBox({
+          x: sx,
+          y: baseY + 1.85,
+          z: facadeZ,
+          w: sw - 0.16,
+          h: 1.9,
+          d: 0.04,
+          material: this.materials.glass,
+          occluder: false
+        });
+      }
+
+      // Ambang atas & kusen pintu
+      this.createBox({
+        x: fac.door.x,
+        y: baseY + doorH + (h - doorH) / 2,
+        z: facadeZ,
+        w: fac.door.width,
+        h: h - doorH,
+        d: wt,
+        material: this.materials.wallUpper
+      });
+      for (const jx of [dMinX + 0.05, dMaxX - 0.05]) {
+        this.createBox({
+          x: jx,
+          y: baseY + doorH / 2,
+          z: facadeZ,
+          w: 0.1,
+          h: doorH,
+          d: wt + 0.06,
+          material: this.materials.darkMetal,
+          occluder: false
+        });
+      }
+
+      // Jika pintu tertutup/dekoratif (Ruang Admin & Dosen), tutup dengan panel kaca + collider
+      if (!fac.enterable) {
+        this.createBox({
+          x: fac.door.x,
+          y: baseY + doorH / 2,
+          z: facadeZ,
+          w: fac.door.width - 0.16,
+          h: doorH - 0.08,
+          d: 0.06,
+          material: this.materials.glass,
+          occluder: false,
+          colliderFloor: fac.floor,
+          label: `${fac.id}-closed-door`
+        });
+      }
+
+      // Plakat dinding fasilitas warna abu-abu netral (#64748B) menghadap koridor (-Z)
+      const plaque = createWallPlaque({
+        code: fac.code,
+        title: fac.name,
+        riasecLabel: fac.subtitle,
+        accentColor: '#64748B'
+      });
+      plaque.position.set(dMaxX + 0.75, baseY + 1.6, facadeZ - wt / 2 - 0.04);
+      plaque.rotation.y = Math.PI;
+      this.group.add(plaque);
+
+      this.buildFacilityInterior(fac, baseY);
+    }
+  }
+
+  /**
+   * Membangun interior prosedural bergaya Modern Academic untuk 4 ruangan fasilitas.
+   */
+  buildFacilityInterior(fac, baseY) {
+    const bookColors = [0x2563eb, 0x0f766e, 0xd97706, 0x64748b, 0xbe123c];
+
+    if (fac.id === 'kafe-kampus') {
+      // Counter/Bar Kafe di belakang-kiri
+      this.createBox({
+        x: -11.2,
+        y: baseY + 0.52,
+        z: 11.4,
+        w: 4.4,
+        h: 1.04,
+        d: 0.9,
+        material: this.materials.wallUpper,
+        occluder: false,
+        colliderFloor: 1,
+        label: 'cafe-counter'
+      });
+      this.createBox({
+        x: -11.2,
+        y: baseY + 1.07,
+        z: 11.4,
+        w: 4.5,
+        h: 0.06,
+        d: 0.96,
+        material: this.materials.wood,
+        occluder: false
+      });
+      // Mesin kopi minimalis di atas counter
+      this.createBox({
+        x: -12.2,
+        y: baseY + 1.32,
+        z: 11.4,
+        w: 0.6,
+        h: 0.44,
+        d: 0.42,
+        material: this.materials.darkMetal,
+        occluder: false
+      });
+
+      // 4 set meja-kursi santai kafe
+      const cafeTables = [
+        [-11.8, 7.6],
+        [-3.6, 7.6],
+        [-3.6, 10.6],
+        [-7.2, 10.6]
+      ];
+      cafeTables.forEach(([tx, tz], idx) => {
+        this.addFurniture(createStudentDesk({ width: 1.05, depth: 1.05, topColor: '#D6B892' }), {
+          x: tx,
+          y: baseY,
+          z: tz,
+          colliderFloor: 1,
+          colliderW: 1.05,
+          colliderD: 1.05,
+          label: `cafe-table-${idx + 1}`
+        });
+        this.addFurniture(createChair(0x64748b), { x: tx - 0.65, y: baseY, z: tz, rotY: Math.PI / 2 });
+        this.addFurniture(createChair(0x64748b), { x: tx + 0.65, y: baseY, z: tz, rotY: -Math.PI / 2 });
+      });
+    } else if (fac.id === 'ruang-admin') {
+      // 4 Meja kerja dosen/staf + 3 lemari arsip
+      const adminDesks = [
+        [4.0, 8.0],
+        [10.5, 8.0],
+        [4.0, 10.8],
+        [10.5, 10.8]
+      ];
+      adminDesks.forEach(([dx, dz], idx) => {
+        this.addFurniture(createOfficeDeskWithPC({ chairColor: 0x475569 }), {
+          x: dx,
+          y: baseY,
+          z: dz,
+          colliderFloor: 1,
+          colliderW: 1.5,
+          colliderD: 0.85,
+          label: `admin-desk-${idx + 1}`
+        });
+      });
+      for (const [cz, idx] of [[7.4, 1], [8.8, 2], [10.2, 3]]) {
+        this.addFurniture(createFilingCabinet(), {
+          x: 14.2,
+          y: baseY,
+          z: cz,
+          rotY: -Math.PI / 2,
+          colliderFloor: 1,
+          colliderW: 0.6,
+          colliderD: 0.6,
+          label: `admin-cab-${idx}`
+        });
+      }
+    } else if (fac.id === 'perpustakaan-mini') {
+      // Rak-rak buku menempel dinding Barat, Selatan, dan Timur
+      const buildBookshelf = (bx, bz, rotY, label) => {
+        const rotated = Math.abs(Math.sin(rotY)) > 0.7;
+        const shelfW = 2.0;
+        const shelfD = 0.45;
+        this.createBox({
+          x: bx,
+          y: baseY + 1.0,
+          z: bz,
+          w: rotated ? shelfD : shelfW,
+          h: 2.0,
+          d: rotated ? shelfW : shelfD,
+          material: this.materials.wood,
+          occluder: false,
+          colliderFloor: 2,
+          label
+        });
+        // Baris blok buku dekoratif di 3 tingkat rak
+        for (let row = 0; row < 3; row++) {
+          const mat = new THREE.MeshStandardMaterial({
+            color: bookColors[(row + Math.abs(Math.round(bx + bz))) % bookColors.length],
+            roughness: 0.7
+          });
+          this.createBox({
+            x: bx + (rotated ? (bx < -7 ? 0.16 : -0.16) : 0),
+            y: baseY + 0.5 + row * 0.55,
+            z: bz + (rotated ? 0 : -0.16),
+            w: rotated ? 0.16 : shelfW - 0.25,
+            h: 0.28,
+            d: rotated ? shelfW - 0.25 : 0.16,
+            material: mat,
+            occluder: false
+          });
+        }
+      };
+
+      buildBookshelf(-14.5, 7.2, Math.PI / 2, 'lib-shelf-w1');
+      buildBookshelf(-14.5, 9.6, Math.PI / 2, 'lib-shelf-w2');
+      buildBookshelf(-11.5, 12.5, 0, 'lib-shelf-s1');
+      buildBookshelf(-7.5, 12.5, 0, 'lib-shelf-s2');
+      buildBookshelf(-3.5, 12.5, 0, 'lib-shelf-s3');
+      buildBookshelf(-0.5, 8.8, -Math.PI / 2, 'lib-shelf-e1');
+
+      // 2 meja baca panjang beserta kursi
+      for (const [tz, idx] of [[8.2, 1], [10.4, 2]]) {
+        this.addFurniture(createStudentDesk({ width: 3.2, depth: 1.05, topColor: '#D6B892' }), {
+          x: -7.5,
+          y: baseY,
+          z: tz,
+          colliderFloor: 2,
+          colliderW: 3.2,
+          colliderD: 1.05,
+          label: `lib-table-${idx}`
+        });
+        for (const cx of [-8.4, -6.6]) {
+          this.addFurniture(createChair(0x475569), { x: cx, y: baseY, z: tz - 0.65, rotY: 0 });
+          this.addFurniture(createChair(0x475569), { x: cx, y: baseY, z: tz + 0.65, rotY: Math.PI });
+        }
+      }
+    } else if (fac.id === 'ruang-rapat') {
+      // 1 meja rapat besar di tengah + 8 kursi mengelilinginya + papan tulis presentasi
+      this.addFurniture(createStudentDesk({ width: 4.8, depth: 1.6, topColor: '#F8FAFC' }), {
+        x: 7.5,
+        y: baseY,
+        z: 9.2,
+        colliderFloor: 2,
+        colliderW: 4.8,
+        colliderD: 1.6,
+        label: 'meeting-main-table'
+      });
+      for (const cx of [5.9, 7.5, 9.1]) {
+        this.addFurniture(createChair(0x334155), { x: cx, y: baseY, z: 9.2 - 0.95, rotY: 0 });
+        this.addFurniture(createChair(0x334155), { x: cx, y: baseY, z: 9.2 + 0.95, rotY: Math.PI });
+      }
+      this.addFurniture(createChair(0x334155), { x: 4.85, y: baseY, z: 9.2, rotY: Math.PI / 2 });
+      this.addFurniture(createChair(0x334155), { x: 10.15, y: baseY, z: 9.2, rotY: -Math.PI / 2 });
+
+      this.addFurniture(createWhiteboard(3.4), {
+        x: 14.8,
+        y: baseY + 1.85,
+        z: 9.2,
+        rotY: -Math.PI / 2
+      });
+    }
+  }
+
+  addFurniture(mesh, { x, y = 0, z, rotY = 0, colliderFloor = null, colliderW = 0, colliderD = 0, label = '' }) {
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = rotY;
+    this.group.add(mesh);
+    if (colliderFloor && colliderW > 0 && colliderD > 0) {
+      this.collisionSystem.addCenteredCollider(colliderFloor, x, z, colliderW, colliderD, label);
+    }
+    return mesh;
+  }
+
+  buildFoyerAndLounge() {
+    // Lt 1 Foyer: Meja Resepsionis modern di sisi utara (bebas dari spawn & Pintu KELUAR)
+    this.addFurniture(createReceptionDesk(), {
+      x: -18.5,
+      y: 0,
+      z: -7.2,
+      colliderFloor: 1,
+      colliderW: 2.8,
+      colliderD: 0.85,
+      label: 'foyer-reception'
+    });
+  }
+
+  /**
+   * Membangun Ruang Tangga Beton Bentuk U (X: +12..+20):
+   * - Flight 1: X 12.6->17.4, Z 2.2..4.4, naik Y 0->2
+   * - Bordes: X 17.4..19.7, Z -0.4..4.4, Y = 2
+   * - Flight 2: X 17.4->12.6, Z -0.4..1.8, naik Y 2->4
+   */
+  buildUStairwell() {
+    const wt = BUILDING.WALL_THICKNESS;
+    const h = BUILDING.FLOOR_HEIGHT;
+    const hTotal = h * 2;
+    const {
+      ENTRY_X,
+      LANDING_X,
+      WALL_EAST_X,
+      FLIGHT1_MIN_Z,
+      FLIGHT1_MAX_Z,
+      FLIGHT2_MIN_Z,
+      FLIGHT2_MAX_Z,
+      STEPS_PER_FLIGHT
+    } = STAIRS_U;
+
+    // Dinding belakang ruang tangga (Z = -0.53, X: 15..23)
+    this.createBox({
+      x: 19.0,
+      y: hTotal / 2,
+      z: FLIGHT2_MIN_Z - wt / 2,
+      w: 8.0,
+      h: hTotal,
+      d: wt,
+      material: this.materials.wallUpper
+    });
+    this.collisionSystem.addStairwellCollider(19.0, FLIGHT2_MIN_Z - wt / 2, 8.0, wt, 'stairwell-north');
+
+    // Dinding pemisah di X = 12 (Lt 1 terbuka di Z 2.2..5.0; Lt 2 terbuka di Z -0.4..1.8)
+    // Lt 1 bagian utara (Z: -0.53..2.2)
+    this.createBox({
+      x: ZONES.RIGHT_START_X,
+      y: h / 2,
+      z: (-0.53 + FLIGHT1_MIN_Z) / 2,
+      w: wt,
+      h,
+      d: FLIGHT1_MIN_Z - (-0.53),
+      material: this.materials.wallUpper,
+      colliderFloor: 1,
+      label: 'stairwell-entry-block-lt1'
+    });
+    // Lt 2 bagian selatan (Z: 1.8..5.13)
+    this.createBox({
+      x: ZONES.RIGHT_START_X,
+      y: h + h / 2,
+      z: (FLIGHT2_MAX_Z + 5.13) / 2,
+      w: wt,
+      h,
+      d: 5.13 - FLIGHT2_MAX_Z,
+      material: this.materials.wallUpper,
+      colliderFloor: 2,
+      label: 'stairwell-exit-block-lt2'
+    });
+
+    // Papan Gantung Plafon di pintu masuk Ruang Tangga Lt 1
+    const stairSign = createHangingSign({
+      code: 'LT 2',
+      title: 'C4 • C5 • C6',
+      arrow: 'NAIK LT 2 →',
+      width: 2.5,
+      height: 0.6,
+      rodLength: 0.5
+    });
+    stairSign.position.set(14.3, 3.2, 3.6);
+    stairSign.rotation.y = -Math.PI / 2;
+    this.group.add(stairSign);
+
+    // Dinding parapet pemisah tengah miring menggunakan ExtrudeGeometry (Z: 1.8..2.2, X: 12.0..17.55)
+    // Profil atas mengikuti sudut Flight 2 (Y=2+1.05 di bordes -> Y=4+1.05 di Lt 2) dan menyatu penuh ke Y=0
+    const run = LANDING_X - ENTRY_X; // 4.8m
+    const dividerW = FLIGHT1_MIN_Z - FLIGHT2_MAX_Z; // 0.40m
+    const dividerZ = (FLIGHT1_MIN_Z + FLIGHT2_MAX_Z) / 2; // 2.0
+    const parapetH = 1.05;
+    const parapetStartX = ZONES.RIGHT_START_X; // 12.0
+    const parapetEndX = LANDING_X + 0.15; // 17.55
+
+    const parapetShape = new THREE.Shape();
+    parapetShape.moveTo(parapetStartX, 0);
+    parapetShape.lineTo(parapetEndX, 0);
+    parapetShape.lineTo(parapetEndX, STAIRS_U.MID_Y + parapetH);
+    parapetShape.lineTo(LANDING_X, STAIRS_U.MID_Y + parapetH);
+    parapetShape.lineTo(ENTRY_X, STAIRS_U.END_Y + parapetH);
+    parapetShape.lineTo(parapetStartX, STAIRS_U.END_Y + parapetH);
+    parapetShape.closePath();
+
+    const parapetGeo = new THREE.ExtrudeGeometry(parapetShape, {
+      depth: dividerW,
+      bevelEnabled: false
+    });
+    const parapetMesh = new THREE.Mesh(parapetGeo, this.materials.wallUpper);
+    parapetMesh.position.set(0, 0, FLIGHT2_MAX_Z);
+    parapetMesh.castShadow = true;
+    parapetMesh.receiveShadow = true;
+    this.group.add(parapetMesh);
+
+    this.collisionSystem.addStairwellCollider(
+      (parapetStartX + parapetEndX) / 2,
+      dividerZ,
+      parapetEndX - parapetStartX,
+      dividerW,
+      'stairwell-center-divider'
+    );
+
+    // Bordes tengah datar di Y = 2.0 (rapat X: 17.4..20.0, Z: -0.4..5.0)
+    this.createBox({
+      x: (LANDING_X + WALL_EAST_X) / 2,
+      y: STAIRS_U.MID_Y - 0.15,
+      z: (FLIGHT2_MIN_Z + FLIGHT1_MAX_Z) / 2,
+      w: WALL_EAST_X - LANDING_X,
+      h: 0.3,
+      d: FLIGHT1_MAX_Z - FLIGHT2_MIN_Z,
+      material: this.materials.stairConcrete,
+      occluder: false
+    });
+
+    // Flight 1 (Y: 0 -> 2, X: 12.6 -> 17.4, Z: 2.2..5.0) + Flight 2 (Y: 2 -> 4, X: 17.4 -> 12.6, Z: -0.4..1.8)
+    const stepW = run / STEPS_PER_FLIGHT; // 0.6m
+    const stepH = 2.0 / STEPS_PER_FLIGHT; // 0.25m
+    const flight1W = FLIGHT1_MAX_Z - FLIGHT1_MIN_Z; // 2.8m
+    const flight1Z = (FLIGHT1_MIN_Z + FLIGHT1_MAX_Z) / 2; // 3.6
+    const flight2W = FLIGHT2_MAX_Z - FLIGHT2_MIN_Z; // 2.2m
+    const flight2Z = (FLIGHT2_MIN_Z + FLIGHT2_MAX_Z) / 2; // 0.7
+
+    // Pelat bawah miring (soffit) Flight 1 & Flight 2 menyesuaikan lebar penuh masing-masing
+    const slopeLen = Math.hypot(run, 2.0);
+    const slopeAngle = Math.atan2(2.0, run);
+    const soffit1 = new THREE.Mesh(
+      new THREE.BoxGeometry(slopeLen, 0.22, flight1W),
+      this.materials.wallLower
+    );
+    soffit1.position.set((ENTRY_X + LANDING_X) / 2, 1.0 - 0.18, flight1Z);
+    soffit1.rotation.z = slopeAngle;
+    this.group.add(soffit1);
+
+    const soffit2 = new THREE.Mesh(
+      new THREE.BoxGeometry(slopeLen, 0.22, flight2W),
+      this.materials.wallLower
+    );
+    soffit2.position.set((ENTRY_X + LANDING_X) / 2, 3.0 - 0.18, flight2Z);
+    soffit2.rotation.z = -slopeAngle;
+    this.group.add(soffit2);
+
+    const nosingGeo1 = new THREE.BoxGeometry(0.05, 0.016, flight1W);
+    const nosingGeo2 = new THREE.BoxGeometry(0.05, 0.016, flight2W);
+    const nosingInst1 = new THREE.InstancedMesh(nosingGeo1, this.materials.stairNosing, STEPS_PER_FLIGHT);
+    const nosingInst2 = new THREE.InstancedMesh(nosingGeo2, this.materials.stairNosing, STEPS_PER_FLIGHT);
+    const dummy = new THREE.Object3D();
+
+    for (let i = 0; i < STEPS_PER_FLIGHT; i++) {
+      // Flight 1 step
+      const x1 = ENTRY_X + (i + 0.5) * stepW;
+      const y1 = (i + 0.5) * stepH;
+      this.createBox({
+        x: x1,
+        y: y1,
+        z: flight1Z,
+        w: stepW + 0.02,
+        h: stepH,
+        d: flight1W,
+        material: this.materials.stairConcrete,
+        occluder: false
+      });
+      dummy.position.set(ENTRY_X + i * stepW + 0.03, (i + 1) * stepH + 0.008, flight1Z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      nosingInst1.setMatrixAt(i, dummy.matrix);
+
+      // Flight 2 step
+      const x2 = LANDING_X - (i + 0.5) * stepW;
+      const y2 = STAIRS_U.MID_Y + (i + 0.5) * stepH;
+      this.createBox({
+        x: x2,
+        y: y2,
+        z: flight2Z,
+        w: stepW + 0.02,
+        h: stepH,
+        d: flight2W,
+        material: this.materials.stairConcrete,
+        occluder: false
+      });
+      dummy.position.set(LANDING_X - i * stepW - 0.03, STAIRS_U.MID_Y + (i + 1) * stepH + 0.008, flight2Z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      nosingInst2.setMatrixAt(i, dummy.matrix);
+    }
+
+    nosingInst1.instanceMatrix.needsUpdate = true;
+    nosingInst2.instanceMatrix.needsUpdate = true;
+    this.group.add(nosingInst1);
+    this.group.add(nosingInst2);
+
+    // Handrail stainless miring menempel rapat di sisi dalam dinding parapet (jarak bracket 0.06 unit, ujung tepat di ENTRY_X..LANDING_X)
+    const railGeo = new THREE.CylinderGeometry(0.032, 0.032, slopeLen, 10);
+    const bracketGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.06, 8);
+    const bracketOffset = 0.06;
+    const railHeight = 0.92;
+
+    // Handrail Flight 1 (sisi Selatan parapet, Z = 2.2 + 0.06)
+    const rail1 = new THREE.Mesh(railGeo, this.materials.stainless);
+    rail1.position.set((ENTRY_X + LANDING_X) / 2, 1.0 + railHeight, FLIGHT1_MIN_Z + bracketOffset);
+    rail1.rotation.z = Math.PI / 2 + slopeAngle;
+    this.group.add(rail1);
+
+    // Handrail Flight 2 (sisi Utara parapet, Z = 1.8 - 0.06)
+    const rail2 = new THREE.Mesh(railGeo, this.materials.stainless);
+    rail2.position.set((ENTRY_X + LANDING_X) / 2, 3.0 + railHeight, FLIGHT2_MAX_Z - bracketOffset);
+    rail2.rotation.z = Math.PI / 2 - slopeAngle;
+    this.group.add(rail2);
+
+    // Bracket penghubung handrail ke dinding parapet
+    for (const t of [0.1, 0.5, 0.9]) {
+      const bx = ENTRY_X + t * run;
+      const b1 = new THREE.Mesh(bracketGeo, this.materials.stainless);
+      b1.rotation.x = Math.PI / 2;
+      b1.position.set(bx, STAIRS_U.START_Y + t * 2.0 + railHeight, FLIGHT1_MIN_Z + bracketOffset / 2);
+      this.group.add(b1);
+
+      const b2 = new THREE.Mesh(bracketGeo, this.materials.stainless);
+      b2.rotation.x = Math.PI / 2;
+      b2.position.set(bx, STAIRS_U.END_Y - t * 2.0 + railHeight, FLIGHT2_MAX_Z - bracketOffset / 2);
+      this.group.add(b2);
+    }
+  }
+
+  /**
+   * Membangun fasad kelas (Z = 0), pintu + transom, jendela koridor lebar,
+   * kolom aksen Cobalt Blue (#2563EB), dan Plakat Dinding C1-C6.
+   */
+  buildClassroom(room) {
+    const { minX, maxX, minZ, maxZ } = room.bounds;
+    const baseY = room.floor === 1 ? 0 : BUILDING.FLOOR_HEIGHT;
+    const h = BUILDING.FLOOR_HEIGHT;
+    const wt = BUILDING.WALL_THICKNESS;
+    const doorW = BUILDING.DOOR_WIDTH; // 2.2m
+    const doorH = BUILDING.DOOR_HEIGHT; // 2.8m
+
+    const roomFloorMat = new THREE.MeshStandardMaterial({
+      color: room.color,
+      roughness: 0.72
+    });
+
+    // Karpet lantai ruangan
+    this.createBox({
+      x: (minX + maxX) / 2,
+      y: baseY + 0.015,
+      z: (minZ + maxZ) / 2,
+      w: maxX - minX - 0.4,
+      h: 0.03,
+      d: maxZ - minZ - 0.4,
+      material: roomFloorMat,
+      occluder: false
+    });
+
+    // Dinding partisi Barat & Timur antar kelas (Z: -7..0)
+    for (const wx of [minX, maxX]) {
+      this.createBox({
+        x: wx,
+        y: baseY + h / 2,
+        z: (minZ + maxZ) / 2,
+        w: wt,
+        h,
+        d: maxZ - minZ,
+        material: this.materials.wallUpper,
+        colliderFloor: room.floor,
+        label: `${room.code}-wall-${wx}`
+      });
+    }
+
+    // Kolom pemisah aksen Cobalt Blue (#2563EB) di fasad koridor (Z = 0)
+    for (const colX of [minX, maxX]) {
+      this.createBox({
+        x: colX,
+        y: baseY + h / 2,
+        z: maxZ + 0.06,
+        w: 0.24,
+        h,
+        d: wt + 0.12,
+        material: this.materials.cobaltAccent,
+        occluder: false
+      });
+    }
+
+    // Fasad Kelas (Z = 0): Pintu di X = minX + 2.0 (celah [minX+0.9, minX+3.1]), Jendela lebar di kanan
+    const doorMinX = room.door.x - doorW / 2;
+    const doorMaxX = room.door.x + doorW / 2;
+
+    // Segmen kiri pintu
+    const leftSegW = doorMinX - minX;
+    this.createBox({
+      x: minX + leftSegW / 2,
+      y: baseY + h / 2,
+      z: maxZ,
+      w: leftSegW,
+      h,
+      d: wt,
+      material: this.materials.wallUpper,
+      colliderFloor: room.floor,
+      label: `${room.code}-facade-l`
+    });
+    this.addTwoToneTrim({ x: minX + leftSegW / 2, baseY, z: maxZ, w: leftSegW, d: wt });
+
+    // Ambang atas pintu + kusen + kaca transom
+    this.createBox({
+      x: room.door.x,
+      y: baseY + doorH + (h - doorH) / 2,
+      z: maxZ,
+      w: doorW,
+      h: h - doorH,
+      d: wt,
+      material: this.materials.wallUpper
+    });
+    this.createBox({
+      x: doorMinX + 0.05,
+      y: baseY + doorH / 2,
+      z: maxZ,
+      w: 0.1,
+      h: doorH,
+      d: wt + 0.06,
+      material: this.materials.darkMetal,
+      occluder: false
+    });
+    this.createBox({
+      x: doorMaxX - 0.05,
+      y: baseY + doorH / 2,
+      z: maxZ,
+      w: 0.1,
+      h: doorH,
+      d: wt + 0.06,
+      material: this.materials.darkMetal,
+      occluder: false
+    });
+    this.createBox({
+      x: room.door.x,
+      y: baseY + doorH - 0.04,
+      z: maxZ,
+      w: doorW,
+      h: 0.08,
+      d: wt + 0.06,
+      material: this.materials.darkMetal,
+      occluder: false
+    });
+    // Transom window di atas pintu
+    this.createBox({
+      x: room.door.x,
+      y: baseY + doorH - 0.5,
+      z: maxZ,
+      w: doorW,
+      h: 0.06,
+      d: wt + 0.06,
+      material: this.materials.darkMetal,
+      occluder: false
+    });
+    this.createBox({
+      x: room.door.x,
+      y: baseY + doorH - 0.27,
+      z: maxZ,
+      w: doorW - 0.18,
+      h: 0.38,
+      d: 0.04,
+      material: this.materials.glass,
+      occluder: false
+    });
+
+    // Jendela koridor lebar di sebelah kanan pintu (agar interior meja terlihat jelas)
+    const winMinX = doorMaxX + 0.9;
+    const winMaxX = maxX - 0.4;
+    const winW = winMaxX - winMinX;
+    const winCenterX = (winMinX + winMaxX) / 2;
+
+    // Pilar antara pintu & jendela (tempat Plakat Dinding)
+    const pillarW = winMinX - doorMaxX;
+    this.createBox({
+      x: doorMaxX + pillarW / 2,
+      y: baseY + h / 2,
+      z: maxZ,
+      w: pillarW,
+      h,
+      d: wt,
+      material: this.materials.wallUpper,
+      colliderFloor: room.floor,
+      label: `${room.code}-plaque-pillar`
+    });
+    this.addTwoToneTrim({ x: doorMaxX + pillarW / 2, baseY, z: maxZ, w: pillarW, d: wt });
+
+    // Tembok kecil di kanan jendela
+    this.createBox({
+      x: maxX - 0.2,
+      y: baseY + h / 2,
+      z: maxZ,
+      w: 0.4,
+      h,
+      d: wt,
+      material: this.materials.wallUpper,
+      colliderFloor: room.floor,
+      label: `${room.code}-facade-r`
+    });
+
+    // Sill bawah & header atas jendela koridor kelas
+    this.createBox({
+      x: winCenterX,
+      y: baseY + 0.55,
+      z: maxZ,
+      w: winW,
+      h: 1.1,
+      d: wt,
+      material: this.materials.wallLower,
+      colliderFloor: room.floor,
+      label: `${room.code}-win-sill`
+    });
+    this.createBox({
+      x: winCenterX,
+      y: baseY + 3.45,
+      z: maxZ,
+      w: winW,
+      h: 1.1,
+      d: wt,
+      material: this.materials.wallUpper
+    });
+    this.createBox({
+      x: winCenterX,
+      y: baseY + 2.0,
+      z: maxZ,
+      w: winW,
+      h: 1.8,
+      d: 0.04,
+      material: this.materials.glass,
+      occluder: false
+    });
+
+    // Plakat Dinding Cobalt Blue di samping pintu
+    const meta = ROOM_SIGN_META[room.code] || { title: room.name, riasecLabel: room.code };
+    const plaque = createWallPlaque({
+      code: room.code,
+      title: meta.title,
+      riasecLabel: meta.riasecLabel
+    });
+    plaque.position.set(doorMaxX + pillarW / 2, baseY + 1.6, maxZ + wt / 2 + 0.04);
+    this.group.add(plaque);
+    this.roomSigns.set(room.code, { plaque });
+  }
+
+  /**
+   * Mengisi interior realistis C1-C6 (10x10 unit) dengan area masuk & ruang Mentor yang lega.
+   */
+  buildRoomFurniture(room) {
+    const baseY = room.floor === 1 ? 0 : BUILDING.FLOOR_HEIGHT;
+    const { minX, minZ } = room.bounds;
+    const wallNorthZ = minZ + 0.16;
+
+    if (room.code === 'C1') {
+      this.addFurniture(createWhiteboard(3.2), { x: minX + 5.2, y: baseY + 1.85, z: wallNorthZ });
+      this.addFurniture(createFilingCabinet(), {
+        x: minX + 0.8,
+        y: baseY,
+        z: minZ + 0.8,
+        colliderFloor: 1,
+        colliderW: 0.55,
+        colliderD: 0.6,
+        label: 'c1-cabinet'
+      });
+      for (const [dx, dz, idx] of [
+        [7.4, 2.2, 1],
+        [7.4, 4.8, 2],
+        [3.4, 1.8, 3]
+      ]) {
+        this.addFurniture(createWorkbench(), {
+          x: minX + dx,
+          y: baseY,
+          z: minZ + dz,
+          colliderFloor: 1,
+          colliderW: 1.8,
+          colliderD: 0.85,
+          label: `c1-wb-${idx}`
+        });
+      }
+    } else if (room.code === 'C2') {
+      this.addFurniture(createWhiteboard(3.2), { x: minX + 5.2, y: baseY + 1.85, z: wallNorthZ });
+      for (const [dx, dz, idx] of [
+        [5.5, 2.2, 1],
+        [8.0, 2.2, 2],
+        [5.5, 5.0, 3],
+        [8.0, 5.0, 4]
+      ]) {
+        this.addFurniture(createOfficeDeskWithPC({ chairColor: 0x0284c7 }), {
+          x: minX + dx,
+          y: baseY,
+          z: minZ + dz,
+          colliderFloor: 1,
+          colliderW: 1.5,
+          colliderD: 0.85,
+          label: `c2-pc-${idx}`
+        });
+      }
+    } else if (room.code === 'C3') {
+      this.addFurniture(createEasel(), { x: minX + 1.6, y: baseY, z: minZ + 1.6, rotY: 0.25 });
+      this.addFurniture(createEasel(), { x: minX + 3.4, y: baseY, z: minZ + 1.4 });
+      this.addFurniture(createEasel(), { x: minX + 5.2, y: baseY, z: minZ + 1.6, rotY: -0.25 });
+
+      for (const [dz, idx] of [[2.8, 1], [5.2, 2]]) {
+        this.addFurniture(createStudentDesk({ topColor: '#F8FAFC' }), {
+          x: minX + 7.8,
+          y: baseY,
+          z: minZ + dz,
+          colliderFloor: 1,
+          colliderW: 1.2,
+          colliderD: 0.65,
+          label: `c3-desk-${idx}`
+        });
+        this.addFurniture(createChair(0xdb2777), {
+          x: minX + 7.8,
+          y: baseY,
+          z: minZ + dz + 0.42,
+          rotY: Math.PI
+        });
+      }
+      this.addFurniture(createFilingCabinet(), {
+        x: minX + 9.0,
+        y: baseY,
+        z: minZ + 0.8,
+        colliderFloor: 1,
+        colliderW: 0.55,
+        colliderD: 0.6,
+        label: 'c3-cabinet'
+      });
+    } else if (room.code === 'C4') {
+      this.addFurniture(createWhiteboard(3.2), { x: minX + 5.2, y: baseY + 1.85, z: wallNorthZ });
+      const tx = minX + 6.4;
+      const tz = minZ + 3.8;
+      this.addFurniture(createStudentDesk({ width: 2.0, depth: 1.1 }), {
+        x: tx,
+        y: baseY,
+        z: tz,
+        colliderFloor: 2,
+        colliderW: 2.0,
+        colliderD: 1.1,
+        label: 'c4-counsel-table'
+      });
+      this.addFurniture(createChair(0x059669), { x: tx - 0.5, y: baseY, z: tz - 0.68, rotY: 0 });
+      this.addFurniture(createChair(0x059669), { x: tx + 0.5, y: baseY, z: tz - 0.68, rotY: 0 });
+      this.addFurniture(createChair(0x059669), { x: tx - 0.5, y: baseY, z: tz + 0.68, rotY: Math.PI });
+      this.addFurniture(createChair(0x059669), { x: tx + 0.5, y: baseY, z: tz + 0.68, rotY: Math.PI });
+    } else if (room.code === 'C5') {
+      this.addFurniture(createWhiteboard(3.4), { x: minX + 5.2, y: baseY + 1.85, z: wallNorthZ });
+      this.addFurniture(createOfficeDeskWithPC({ chairColor: 0xd97706 }), {
+        x: minX + 6.8,
+        y: baseY,
+        z: minZ + 2.4,
+        colliderFloor: 2,
+        colliderW: 1.5,
+        colliderD: 0.85,
+        label: 'c5-exec-desk'
+      });
+      this.addFurniture(createStudentDesk({ width: 1.6, depth: 0.8, topColor: '#F8FAFC' }), {
+        x: minX + 6.8,
+        y: baseY,
+        z: minZ + 5.0,
+        colliderFloor: 2,
+        colliderW: 1.6,
+        colliderD: 0.8,
+        label: 'c5-meet-desk'
+      });
+      this.addFurniture(createChair(0xd97706), { x: minX + 6.3, y: baseY, z: minZ + 5.45, rotY: Math.PI });
+      this.addFurniture(createChair(0xd97706), { x: minX + 7.3, y: baseY, z: minZ + 5.45, rotY: Math.PI });
+    } else if (room.code === 'C6') {
+      this.addFurniture(createFilingCabinet(), {
+        x: minX + 0.9,
+        y: baseY,
+        z: minZ + 0.8,
+        colliderFloor: 2,
+        colliderW: 0.55,
+        colliderD: 0.6,
+        label: 'c6-cab-1'
+      });
+      this.addFurniture(createFilingCabinet(), {
+        x: minX + 1.6,
+        y: baseY,
+        z: minZ + 0.8,
+        colliderFloor: 2,
+        colliderW: 0.55,
+        colliderD: 0.6,
+        label: 'c6-cab-2'
+      });
+      for (const [dx, dz, idx] of [
+        [5.2, 2.4, 1],
+        [7.8, 2.4, 2],
+        [7.8, 5.2, 3]
+      ]) {
+        this.addFurniture(createOfficeDeskWithPC({ chairColor: 0x4f46e5 }), {
+          x: minX + dx,
+          y: baseY,
+          z: minZ + dz,
+          colliderFloor: 2,
+          colliderW: 1.5,
+          colliderD: 0.85,
+          label: `c6-pc-${idx}`
+        });
+      }
+    }
+  }
+
+  /**
+   * Menyusun 1 set Formasi Sofa 1-1-1 di dalam satu THREE.Group:
+   * 1 Carpet_Round + 1 sofadouble di tengah belakang + 2 sofasingle menyerong di kiri-kanan.
+   */
+  placeSofaUSet({ centerX, centerZ, floorY, rotationY = 0, carpetSize = 2.8 }) {
+    const floor = floorY >= BUILDING.FLOOR_HEIGHT ? 2 : 1;
+    const setGroup = new THREE.Group();
+    setGroup.name = `SofaUSet_F${floor}`;
+    setGroup.position.set(centerX, floorY, centerZ);
+    setGroup.rotation.y = rotationY;
+    this.group.add(setGroup);
+    setGroup.updateMatrixWorld(true);
+
+    const items = [
+      { file: 'Carpet_Round.fbx', targetSize: carpetSize, pos: { x: 0, y: 0.02, z: 0 }, rotY: 0, hasCollider: false },
+      { file: 'sofadouble.fbx', targetHeight: 0.85, pos: { x: 0, y: 0, z: -1.55 }, rotY: 0, hasCollider: true },
+      { file: 'sofasingle.fbx', targetHeight: 0.85, pos: { x: -1.65, y: 0, z: -0.15 }, rotY: Math.PI / 2.6, hasCollider: true },
+      { file: 'sofasingle.fbx', targetHeight: 0.85, pos: { x: 1.65, y: 0, z: -0.15 }, rotY: -Math.PI / 2.6, hasCollider: true }
+    ];
+
+    for (const item of items) {
+      loadAndFitModel(item.file, {
+        targetHeight: item.targetHeight,
+        targetSize: item.targetSize,
+        position: item.pos,
+        rotationY: item.rotY
+      })
+        .then((model) => {
+          setGroup.add(model);
+          setGroup.updateMatrixWorld(true);
+          if (item.hasCollider) {
+            const box = new THREE.Box3().setFromObject(model);
+            this.collisionSystem.addBoxCollider(
+              floor,
+              box.min.x,
+              box.max.x,
+              box.min.z,
+              box.max.z,
+              `sofa-u-${item.file}`
+            );
+          }
+        })
+        .catch(() => {
+          // Error sudah dicatat oleh modelLoader dengan [ModelLoader] GAGAL
+        });
+    }
+  }
+
+  /**
+   * Formasi Sofa 1-1-1 di Foyer Lt 1 & Lounge Lt 2.
+   * Sofa koridor selatan (Z = +4.1) dihapus agar tidak menghalangi pintu & kaca Sayap Fasilitas Selatan.
+   */
+  buildFbxDecorations() {
+    // 1. Foyer Lantai 1 (Y = 0): 1 set menghadap -X (sofadouble membelakangi dinding sekat C1)
+    this.placeSofaUSet({
+      centerX: -17.3,
+      centerZ: -3.0,
+      floorY: 0,
+      rotationY: -Math.PI / 2,
+      carpetSize: 2.8
+    });
+
+    // 2. Lounge Lantai 2 (Y = 4): 1 set di tengah-belakang Lounge menghadap +Z (ke koridor)
+    this.placeSofaUSet({
+      centerX: -19.0,
+      centerZ: -5.5,
+      floorY: BUILDING.FLOOR_HEIGHT,
+      rotationY: 0,
+      carpetSize: 2.8
+    });
+  }
+
+  buildCeilingLedPanels() {
+    const panels = [];
+    const yLt1 = BUILDING.FLOOR_HEIGHT - BUILDING.SLAB_THICKNESS - 0.02;
+    const yLt2 = BUILDING.FLOOR_HEIGHT * 2 - 0.02;
+
+    for (const y of [yLt1, yLt2]) {
+      // Koridor Utama & Foyer/Lounge (Z = 2.5)
+      for (let x = -19; x <= 19; x += 6) {
+        panels.push({ x, y, z: 2.5 });
+      }
+      // Di dalam setiap kelas 10x10 (Z = -5.0)
+      for (const x of [-10, 0, 10]) {
+        panels.push({ x, y, z: -5.0 });
+      }
+      // Di dalam 4 ruangan fasilitas selatan (Z = +9.0)
+      for (const x of [-10, -5, 5, 10]) {
+        panels.push({ x, y, z: 9.0 });
+      }
+    }
+
+    const ledInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1.8, 0.04, 0.6),
+      this.materials.ledPanel,
+      panels.length
+    );
+    const dummy = new THREE.Object3D();
+    panels.forEach((p, i) => {
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      ledInst.setMatrixAt(i, dummy.matrix);
+    });
+    ledInst.instanceMatrix.needsUpdate = true;
+    this.group.add(ledInst);
+  }
+}

@@ -1,0 +1,87 @@
+erDiagram
+    %% ==========================================
+    %% KLASTER 1: KONTEN GAME & MENTOR
+    %% ==========================================
+    rooms_mentors {
+        INTEGER room_id PK
+        TEXT riasec_code UK "C1-C6 / R,I,A,S,E,C"
+        TEXT room_name
+        INTEGER floor_number "1 atau 2"
+        TEXT mentor_name
+        TEXT mentor_role
+        TEXT description
+    }
+
+    scenarios {
+        INTEGER scenario_id PK
+        INTEGER room_id FK
+        INTEGER sequence_order "1 s.d. 4"
+        TEXT narrative_text
+    }
+
+    options {
+        INTEGER option_id PK
+        INTEGER scenario_id FK
+        TEXT option_text
+        INTEGER is_target_interest "1 = target, 0 = pengecoh"
+        INTEGER score_value "1 atau 0"
+    }
+
+    npc_dialogues {
+        INTEGER dialogue_id PK
+        INTEGER room_id FK
+        TEXT fsm_state "Idle, Greet, Talking, Done"
+        TEXT dialogue_text
+    }
+
+    %% ==========================================
+    %% KLASTER 2: SPK PROFILE MATCHING (KUSRINI)
+    %% ==========================================
+    career_profiles {
+        INTEGER career_id PK
+        TEXT career_code UK "A1 s.d. A6"
+        TEXT career_name
+        TEXT description
+    }
+
+    career_ideal_profiles {
+        INTEGER ideal_id PK
+        INTEGER career_id FK
+        INTEGER room_id FK "Kriteria C1-C6"
+        INTEGER ideal_score "1 s.d. 5"
+        TEXT factor_type "CF atau SF"
+    }
+
+    gap_weights {
+        INTEGER gap_value PK "-4 s.d. +4"
+        REAL weight_value "1.0 s.d. 5.0"
+        TEXT description
+    }
+
+    %% ==========================================
+    %% KLASTER 3: SESI & LAPORAN PAMERAN
+    %% ==========================================
+    exhibition_sessions {
+        TEXT session_id PK "UUID"
+        TEXT visitor_name
+        TEXT visitor_origin "Sekolah / Instansi"
+        DATETIME started_at
+        DATETIME completed_at
+        INTEGER duration_seconds
+        TEXT status "in_progress, completed"
+    }
+
+    session_riasec_scores {
+        INTEGER score_id PK
+        TEXT session_id FK
+        INTEGER room_id FK
+        INTEGER final_score "1 s.d. 5"
+    }
+
+    session_answers {
+        INTEGER answer_id PK
+        TEXT session_id FK
+        INTEGER scenario_id FK
+        INTEGER option_id FK
+        DATETIME answered_at
+    }
