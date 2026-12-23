@@ -156,6 +156,179 @@ export class BuildingBuilder {
   }
 
   /**
+   * Membangun model Pintu Keluar Kampus modern 2 daun kaca berbingkai aluminium gelap,
+   * gagang tarik stainless, garis pengaman frosted, lampu indikator status, dan keset foyer.
+   */
+  buildExitDoor() {
+    const doorX = BUILDING.MIN_X - 0.02;
+    const cz = EXIT_DOOR.z;
+    const dw = EXIT_DOOR.width; // 2.4
+    const dh = EXIT_DOOR.height; // 2.8
+    const frameT = 0.09;
+    const leafW = (dw - frameT * 3) / 2;
+
+    const frameMat = this.materials.darkMetal;
+    const handleMat = this.materials.stainless;
+    const frostedMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      transparent: true,
+      opacity: 0.55,
+      roughness: 0.35,
+      metalness: 0.05
+    });
+    const matCarpet = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.92,
+      metalness: 0.02
+    });
+
+    this.exitStatusMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.85,
+      roughness: 0.25
+    });
+
+    // 1. Kusen perimeter (kiri, kanan, atas, tengah) + collider portal keluar
+    this.createBox({
+      x: doorX,
+      y: dh / 2,
+      z: cz - dw / 2 + frameT / 2,
+      w: 0.24,
+      h: dh,
+      d: frameT,
+      material: frameMat,
+      occluder: true
+    });
+    this.createBox({
+      x: doorX,
+      y: dh / 2,
+      z: cz + dw / 2 - frameT / 2,
+      w: 0.24,
+      h: dh,
+      d: frameT,
+      material: frameMat,
+      occluder: true
+    });
+    this.createBox({
+      x: doorX,
+      y: dh - frameT / 2,
+      z: cz,
+      w: 0.24,
+      h: frameT,
+      d: dw,
+      material: frameMat,
+      occluder: true
+    });
+    this.createBox({
+      x: doorX,
+      y: dh / 2,
+      z: cz,
+      w: 0.16,
+      h: dh - frameT,
+      d: frameT * 0.85,
+      material: frameMat,
+      occluder: true,
+      colliderFloor: 1,
+      label: 'exit-door-portal'
+    });
+    // Collider penuh selebar pintu agar pemain tidak keluar gedung
+    this.collisionSystem.addCenteredCollider(1, doorX + 0.05, cz, 0.28, dw, 'exit-door-portal-full');
+
+    // 2. Dua daun pintu kaca + rangka aluminium + garis frosted + gagang tarik stainless
+    const leafCenters = [cz - (leafW / 2 + frameT * 0.5), cz + (leafW / 2 + frameT * 0.5)];
+    leafCenters.forEach((lz, idx) => {
+      // Kaca daun pintu (tembus cahaya)
+      this.createBox({
+        x: doorX,
+        y: dh / 2,
+        z: lz,
+        w: 0.04,
+        h: dh - 0.28,
+        d: leafW - 0.06,
+        material: this.materials.glass,
+        occluder: false,
+        castShadow: false
+      });
+
+      // Panel bawah kickplate aluminium
+      this.createBox({
+        x: doorX,
+        y: 0.18,
+        z: lz,
+        w: 0.07,
+        h: 0.36,
+        d: leafW,
+        material: frameMat,
+        occluder: false
+      });
+
+      // Garis pengaman kaca (frosted stripe) di ketinggian mata
+      this.createBox({
+        x: doorX + 0.025,
+        y: 1.38,
+        z: lz,
+        w: 0.015,
+        h: 0.16,
+        d: leafW - 0.08,
+        material: frostedMat,
+        occluder: false,
+        castShadow: false
+      });
+
+      // Gagang tarik vertikal stainless di dekat celah tengah pintu
+      const handleZ = idx === 0 ? lz + leafW * 0.34 : lz - leafW * 0.34;
+      const handleMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.68, 12), handleMat);
+      handleMesh.position.set(doorX + 0.12, 1.15, handleZ);
+      handleMesh.castShadow = true;
+      this.group.add(handleMesh);
+
+      // Bracket penyangga gagang
+      for (const dy of [-0.26, 0.26]) {
+        const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.028, 0.028), handleMat);
+        bracket.position.set(doorX + 0.06, 1.15 + dy, handleZ);
+        this.group.add(bracket);
+      }
+    });
+
+    // 3. Lampu LED indikator status Pintu KELUAR tepat di atas ambang pintu
+    this.createBox({
+      x: doorX + 0.14,
+      y: dh + 0.14,
+      z: cz,
+      w: 0.08,
+      h: 0.12,
+      d: dw - 0.3,
+      material: this.exitStatusMat,
+      occluder: false,
+      castShadow: false
+    });
+
+    // 4. Keset lantai foyer elegan tepat di depan Pintu KELUAR
+    const floorMat = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.02, dw + 0.15), matCarpet);
+    floorMat.position.set(BUILDING.MIN_X + 0.68, 0.012, cz);
+    floorMat.receiveShadow = true;
+    this.group.add(floorMat);
+  }
+
+  /**
+   * Mengubah warna lampu status di atas Pintu KELUAR menjadi hijau emerald saat 6/6 ruangan tuntas.
+   * @param {boolean} isUnlocked
+   */
+  setExitUnlocked(isUnlocked) {
+    if (!this.exitStatusMat) return;
+    if (isUnlocked) {
+      this.exitStatusMat.color.setHex(0x34d399);
+      this.exitStatusMat.emissive.setHex(0x10b981);
+      this.exitStatusMat.emissiveIntensity = 1.15;
+    } else {
+      this.exitStatusMat.color.setHex(0x38bdf8);
+      this.exitStatusMat.emissive.setHex(0x0284c7);
+      this.exitStatusMat.emissiveIntensity = 0.85;
+    }
+  }
+
+  /**
    * Memperbarui status plakat dinding ruangan (Cobalt Blue -> Hijau + "SELESAI ✓").
    * @param {string} roomCode
    * @param {boolean} isCompleted
@@ -186,6 +359,7 @@ export class BuildingBuilder {
     d,
     material,
     occluder = true,
+    castShadow = true,
     colliderFloor = null,
     label = ''
   }) {
@@ -194,8 +368,9 @@ export class BuildingBuilder {
       : material;
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), resolvedMaterial);
     mesh.position.set(x, y, z);
-    mesh.receiveShadow = true;
-    mesh.castShadow = true;
+    const isGlass = resolvedMaterial === this.materials.glass;
+    mesh.receiveShadow = !isGlass;
+    mesh.castShadow = castShadow && !isGlass;
     this.group.add(mesh);
 
     if (occluder) {
@@ -264,7 +439,8 @@ export class BuildingBuilder {
       w: width,
       h: t,
       d: depth,
-      material: this.materials.floor
+      material: this.materials.floor,
+      castShadow: false
     });
 
     // Pelat Lantai 2 (y = 4) dengan bukaan void Tangga U (X: 15.6..23.0, Z: -0.4..5.0)
@@ -285,7 +461,8 @@ export class BuildingBuilder {
       w: mainLt2W,
       h: t,
       d: mainLt2D,
-      material: createTiledPBRMaterial('tile', mainLt2W, mainLt2D)
+      material: createTiledPBRMaterial('tile', mainLt2W, mainLt2D),
+      castShadow: true
     });
     // Jembatan lantai di ambang pintu keluar Flight 2 Tangga U (X: 14.87..15.6, Z: -0.38..1.78)
     const stairBridgeW = STAIRS_U.ENTRY_X - mainLt2MaxX;
@@ -299,7 +476,8 @@ export class BuildingBuilder {
       w: stairBridgeW,
       h: t,
       d: stairBridgeD,
-      material: createTiledPBRMaterial('tile', stairBridgeW, stairBridgeD)
+      material: createTiledPBRMaterial('tile', stairBridgeW, stairBridgeD),
+      castShadow: true
     });
     // Bagian utara di belakang tangga X: 15.6..22.94, Z: -9.94..-0.60 (berjarak 0.20 dari Z=-0.40)
     const backLt2MaxX = BUILDING.MAX_X - inset;
@@ -313,7 +491,8 @@ export class BuildingBuilder {
       w: backLt2W,
       h: t,
       d: backLt2D,
-      material: createTiledPBRMaterial('tile', backLt2W, backLt2D)
+      material: createTiledPBRMaterial('tile', backLt2W, backLt2D),
+      castShadow: true
     });
 
     // Atap gedung (y = 8..8.3), inset 0.06 dari dinding luar Utara, Barat, Timur
@@ -326,7 +505,8 @@ export class BuildingBuilder {
       w: roofW,
       h: t,
       d: roofD,
-      material: this.materials.ceiling
+      material: this.materials.ceiling,
+      castShadow: true
     });
 
     // Dinding Utara belakang kelas (Z = -7, Lt 1 & Lt 2)
@@ -404,18 +584,7 @@ export class BuildingBuilder {
       d: EXIT_DOOR.width,
       material: this.materials.wallUpper
     });
-    this.createBox({
-      x: BUILDING.MIN_X + 0.04,
-      y: EXIT_DOOR.height / 2,
-      z: EXIT_DOOR.z,
-      w: 0.1,
-      h: EXIT_DOOR.height,
-      d: EXIT_DOOR.width - 0.2,
-      material: this.materials.exitGlow,
-      occluder: true,
-      colliderFloor: 1,
-      label: 'exit-door-portal'
-    });
+    this.buildExitDoor();
 
     // Papan Gantung Plafon di atas Pintu KELUAR (Foyer Lt 1)
     const exitSign = createHangingSign({
@@ -625,7 +794,7 @@ export class BuildingBuilder {
     const insetX = 0.22;
     const insetZ = 0.06;
     const facTileMat = createTiledPBRMaterial('tile', wingW, wingD);
-    this.createBox({ x: 0, y: -t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: facTileMat });
+    this.createBox({ x: 0, y: -t / 2, z: centerZ, w: wingW, h: t, d: wingD, material: facTileMat, castShadow: false });
     this.createBox({
       x: 0,
       y: h - t / 2,
@@ -633,7 +802,8 @@ export class BuildingBuilder {
       w: wingW - insetX * 2,
       h: t,
       d: wingD - insetZ,
-      material: createTiledPBRMaterial('tile', wingW - insetX * 2, wingD - insetZ)
+      material: createTiledPBRMaterial('tile', wingW - insetX * 2, wingD - insetZ),
+      castShadow: true
     });
     this.createBox({
       x: 0,
@@ -642,7 +812,8 @@ export class BuildingBuilder {
       w: wingW - insetX * 2,
       h: t,
       d: wingD - insetZ,
-      material: this.materials.ceiling
+      material: this.materials.ceiling,
+      castShadow: true
     });
 
     // 2. Dinding Luar Barat (X = -15), Sekat Tengah (X = 0), dan Timur (berhenti rapat di X = +15.0)

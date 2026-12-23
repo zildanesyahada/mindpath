@@ -8,12 +8,18 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:spk": "node tests/verifyProfileMatching.js"
+    "test:spk": "node tests/verifyProfileMatching.js",
+    "deploy": "cf deploy",
+    "deploy:firebase": "vite build && firebase deploy --only hosting"
   },
   "dependencies": {
+    "firebase": "^13.4.0",
     "three": "^0.170.0"
   },
   "devDependencies": {
-    "vite": "^6.0.0"
+    "@cloudflare/vite-plugin": "^2.0.0-rc.0",
+    "cf": "^1.0.0-rc.9",
+    "typescript": "^7.0.2",
+    "vite": "^7.3.8"
   }
 }

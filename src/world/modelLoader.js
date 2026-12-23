@@ -61,20 +61,19 @@ function cloneModelDeep(source, isCarpet = false) {
   cloned.traverse((child) => {
     if (!child.isMesh) return;
     child.visible = true;
-    child.frustumCulled = false;
-    child.castShadow = true;
+    child.frustumCulled = true;
+    child.castShadow = !isCarpet;
     child.receiveShadow = true;
 
-    if (child.geometry) {
-      child.geometry = child.geometry.clone();
+    if (child.geometry && !child.geometry.boundingSphere) {
       child.geometry.computeBoundingBox();
       child.geometry.computeBoundingSphere();
     }
 
     if (Array.isArray(child.material)) {
-      child.material = child.material.map((m) => normalizeMaterial(m?.clone(), isCarpet));
+      child.material.forEach((m) => normalizeMaterial(m, isCarpet));
     } else if (child.material) {
-      child.material = normalizeMaterial(child.material.clone(), isCarpet);
+      normalizeMaterial(child.material, isCarpet);
     }
   });
 
@@ -225,9 +224,13 @@ export function loadGLBTemplate(url, { targetHeight = 0.9 } = {}) {
           root.traverse((child) => {
             if (!child.isMesh) return;
             child.visible = true;
-            child.frustumCulled = false;
+            child.frustumCulled = true;
             child.castShadow = true;
             child.receiveShadow = true;
+            if (child.geometry) {
+              child.geometry.computeBoundingBox();
+              child.geometry.computeBoundingSphere();
+            }
           });
 
           root.updateMatrixWorld(true);
