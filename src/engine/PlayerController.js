@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { BUILDING, PLAYER_CONFIG, SPAWN_POINT, ZONES } from '../config/constants.js';
+import { playFootstep } from '../systems/soundEffects.js';
 
 const CHARACTER_MODEL_URL = '/models/character/source/Wolf3D_readyplayerme_male_01.fbx';
 const CHARACTER_TEX_DIR = '/models/character/textures/';
@@ -26,8 +27,10 @@ export class PlayerController {
       forward: false,
       backward: false,
       left: false,
-      right: false
+      right: false,
+      sprint: false
     };
+    this.analog = { x: 0, y: 0, sprint: false };
 
     this.group = new THREE.Group();
     this.group.position.set(SPAWN_POINT.x, SPAWN_POINT.y, SPAWN_POINT.z);
@@ -41,7 +44,15 @@ export class PlayerController {
     this.characterBaseY = 0;
     this.mixer = null;
     this.walkPhase = 0;
+    this.idlePhase = 0;
     this.walkBlend = 0;
+    this.sprintBlend = 0;
+    this.velX = 0;
+    this.velZ = 0;
+    this.turnBank = 0;
+    this.lastFootstepSign = 0;
+    this.surface = 'tile';
+    this.isFirstPerson = false;
     this.rig = null;
 
     this.loadCharacterModel();
@@ -159,6 +170,7 @@ export class PlayerController {
         });
 
         this.characterModel = fbx;
+        this.characterModel.visible = !this.isFirstPerson;
         this.group.add(fbx);
 
         if (this.placeholderMesh) {
@@ -177,7 +189,7 @@ export class PlayerController {
         } else {
           this.mixer = null;
           this.setupProceduralRig(fbx);
-          this.updateCharacterAnimation(0.016, false);
+          this.updateCharacterAnimation(0.016, 0, 0, 0);
         }
       },
       undefined,
@@ -226,6 +238,10 @@ export class PlayerController {
     const rightUpLeg = findBone(['rightupleg', 'thighr', 'uplegr'], ['foot']);
     const leftLeg = findBone(['leftleg', 'calfl', 'legl'], ['up', 'foot']);
     const rightLeg = findBone(['rightleg', 'calfr', 'legr'], ['up', 'foot']);
+    const hips = findBone(['hips', 'pelvis'], []);
+    const spine = findBone(['spine', 'spine1'], ['2', 'neck', 'head']);
+    const chest = findBone(['spine2', 'chest', 'upperchest'], []);
+    const head = findBone(['head'], ['top', 'end']);
 
     if (!leftArm && !rightArm && !leftUpLeg && !rightUpLeg) {
       this.rig = null;
@@ -238,13 +254,16 @@ export class PlayerController {
     const groupWorldQuat = new THREE.Quaternion();
     this.group.getWorldQuaternion(groupWorldQuat);
     const groupRightWorld = new THREE.Vector3(1, 0, 0).applyQuaternion(groupWorldQuat).normalize();
+    const groupUpWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(groupWorldQuat).normalize();
+    const groupForwardWorld = new THREE.Vector3(0, 0, -1).applyQuaternion(groupWorldQuat).normalize();
 
-    const getParentRightAxis = (bone) => {
-      if (!bone || !bone.parent) return new THREE.Vector3(1, 0, 0);
+    const getParentAxis = (bone, worldAxis, fallback) => {
+      if (!bone || !bone.parent) return fallback.clone();
       const pWorldQuat = new THREE.Quaternion();
       bone.parent.getWorldQuaternion(pWorldQuat);
-      return groupRightWorld.clone().applyQuaternion(pWorldQuat.invert()).normalize();
+      return worldAxis.clone().applyQuaternion(pWorldQuat.invert()).normalize();
     };
+    const getParentRightAxis = (bone) => getParentAxis(bone, groupRightWorld, new THREE.Vector3(1, 0, 0));
 
     // Hitung quaternion pose santai untuk lengan atas (~75 derajat turun dari T-pose)
     const computeRelaxedArmIdleQuat = (arm, childBone) => {
@@ -289,7 +308,9 @@ export class PlayerController {
         bone,
         restQuat: bone.quaternion.clone(),
         idleQuat: idleQuat || bone.quaternion.clone(),
-        parentRightAxis: getParentRightAxis(bone)
+        parentRightAxis: getParentRightAxis(bone),
+        parentUpAxis: getParentAxis(bone, groupUpWorld, new THREE.Vector3(0, 1, 0)),
+        parentForwardAxis: getParentAxis(bone, groupForwardWorld, new THREE.Vector3(0, 0, -1))
       };
     };
 
@@ -306,6 +327,10 @@ export class PlayerController {
 
     this.rig = {
       detectedBones,
+      hips: makeLimbEntry(hips),
+      spine: makeLimbEntry(spine),
+      chest: makeLimbEntry(chest),
+      head: makeLimbEntry(head),
       leftArm: makeLimbEntry(leftArm, leftArmIdle),
       rightArm: makeLimbEntry(rightArm, rightArmIdle),
       leftForeArm: makeLimbEntry(
@@ -323,51 +348,167 @@ export class PlayerController {
     };
   }
 
-  updateCharacterAnimation(dt, isMoving) {
+  updateCharacterAnimation(dt, speedRatio = 0, sprintBlend = 0, turnDelta = 0) {
     if (this.mixer) {
-      this.mixer.update(isMoving ? dt : dt * 0.25);
+      const rate = speedRatio > 0.05 ? 0.9 + sprintBlend * 0.75 : 0.28;
+      this.mixer.update(dt * rate);
       return;
     }
 
-    const targetBlend = isMoving ? 1 : 0;
-    this.walkBlend += (targetBlend - this.walkBlend) * Math.min(1, dt * 10);
-    if (this.walkBlend > 0.01) {
-      this.walkPhase += dt * 8.5;
+    const clampedRatio = Math.max(0, Math.min(1, speedRatio));
+    this.walkBlend += (clampedRatio - this.walkBlend) * Math.min(1, dt * 11);
+    const idleBlend = Math.max(0, 1 - this.walkBlend);
+
+    this.idlePhase += dt * 1.9;
+
+    const cadence = 7.6 + sprintBlend * 5.2;
+    if (this.walkBlend > 0.02) {
+      this.walkPhase += dt * cadence * Math.max(0.45, this.walkBlend);
     }
 
+    // Trigger SFX langkah kaki pada tiap ayunan kaki saat bergerak (hanya jika tidak diam)
+    if (clampedRatio > 0.25) {
+      const stepWave = Math.sin(this.walkPhase);
+      const stepSign = stepWave >= 0 ? 1 : -1;
+      if (this.lastFootstepSign !== 0 && stepSign !== this.lastFootstepSign) {
+        playFootstep(sprintBlend > 0.5, this.surface);
+      }
+      this.lastFootstepSign = stepSign;
+    } else {
+      this.lastFootstepSign = 0;
+    }
+
+    const targetBank = Math.max(-0.22, Math.min(0.22, turnDelta * 0.35)) * (0.4 + 0.6 * sprintBlend);
+    this.turnBank += (targetBank - this.turnBank) * Math.min(1, dt * 8);
+
     const swing = Math.sin(this.walkPhase) * this.walkBlend;
+    const armAmp = 0.46 + sprintBlend * 0.38;
+    const legAmp = 0.50 + sprintBlend * 0.38;
+    const kneeAmp = 0.44 + sprintBlend * 0.48;
+    const foreArmBase = sprintBlend * 0.62;
+
+    const breath = Math.sin(this.idlePhase);
+    const weightShift = Math.sin(this.idlePhase * 0.55);
+    const lookDrift = Math.sin(this.idlePhase * 0.42);
 
     if (this.rig) {
-      const { leftArm, rightArm, leftForeArm, rightForeArm, leftUpLeg, rightUpLeg, leftLeg, rightLeg } = this.rig;
-      const qSwing = new THREE.Quaternion();
+      const {
+        hips,
+        spine,
+        chest,
+        head,
+        leftArm,
+        rightArm,
+        leftForeArm,
+        rightForeArm,
+        leftUpLeg,
+        rightUpLeg,
+        leftLeg,
+        rightLeg
+      } = this.rig;
+      const q1 = new THREE.Quaternion();
+      const q2 = new THREE.Quaternion();
+      const q3 = new THREE.Quaternion();
       const qTarget = new THREE.Quaternion();
-      const slerpAlpha = Math.min(1, dt * 14);
+      const slerpAlpha = Math.min(1, dt * 15);
 
-      const applySwing = (entry, angle) => {
+      const applyBoneAngles = (entry, pitch = 0, yaw = 0, roll = 0) => {
         if (!entry) return;
-        if (this.walkBlend > 0.01) {
-          qSwing.setFromAxisAngle(entry.parentRightAxis, angle);
-          qTarget.copy(qSwing).multiply(entry.idleQuat);
-          entry.bone.quaternion.slerp(qTarget, slerpAlpha);
-        } else {
-          entry.bone.quaternion.slerp(entry.idleQuat, slerpAlpha);
+        qTarget.copy(entry.idleQuat);
+        if (Math.abs(pitch) > 1e-4) {
+          q1.setFromAxisAngle(entry.parentRightAxis, pitch);
+          qTarget.premultiply(q1);
         }
+        if (Math.abs(yaw) > 1e-4) {
+          q2.setFromAxisAngle(entry.parentUpAxis, yaw);
+          qTarget.premultiply(q2);
+        }
+        if (Math.abs(roll) > 1e-4) {
+          q3.setFromAxisAngle(entry.parentForwardAxis, roll);
+          qTarget.premultiply(q3);
+        }
+        entry.bone.quaternion.slerp(qTarget, slerpAlpha);
       };
 
-      applySwing(leftArm, swing * 0.42);
-      applySwing(rightArm, -swing * 0.42);
-      applySwing(leftForeArm, Math.max(0, swing) * 0.22);
-      applySwing(rightForeArm, Math.max(0, -swing) * 0.22);
-      applySwing(leftUpLeg, -swing * 0.48);
-      applySwing(rightUpLeg, swing * 0.48);
-      applySwing(leftLeg, -Math.max(0, swing) * 0.42);
-      applySwing(rightLeg, -Math.max(0, -swing) * 0.42);
+      // Torso: condong ke depan saat berlari + counter-twist + pernapasan hidup saat idle
+      const forwardLean = -(0.04 + sprintBlend * 0.19) * this.walkBlend;
+      const torsoBreath = breath * 0.028 * idleBlend;
+      const counterTwist = -swing * (0.09 + sprintBlend * 0.07);
+
+      applyBoneAngles(
+        hips,
+        0,
+        weightShift * 0.035 * idleBlend + swing * 0.05,
+        weightShift * 0.02 * idleBlend + this.turnBank * 0.45
+      );
+      applyBoneAngles(
+        spine,
+        forwardLean * 0.6 + torsoBreath,
+        counterTwist * 0.5,
+        this.turnBank * 0.55
+      );
+      applyBoneAngles(
+        chest,
+        forwardLean * 0.4 + torsoBreath * 0.8,
+        counterTwist * 0.5,
+        0
+      );
+      applyBoneAngles(
+        head,
+        -forwardLean * 0.55 + breath * 0.018 * idleBlend,
+        lookDrift * 0.09 * idleBlend - counterTwist * 0.35,
+        0
+      );
+
+      // Lengan & siku (ayunan dinamis + idle sway lembut)
+      const idleArmSway = breath * 0.035 * idleBlend;
+      applyBoneAngles(leftArm, swing * armAmp + idleArmSway, 0, -0.03 * idleBlend);
+      applyBoneAngles(rightArm, -swing * armAmp - idleArmSway, 0, 0.03 * idleBlend);
+      applyBoneAngles(leftForeArm, foreArmBase * this.walkBlend + Math.max(0, swing) * (0.24 + sprintBlend * 0.36), 0, 0);
+      applyBoneAngles(rightForeArm, foreArmBase * this.walkBlend + Math.max(0, -swing) * (0.24 + sprintBlend * 0.36), 0, 0);
+
+      // Paha & lutut
+      applyBoneAngles(leftUpLeg, -swing * legAmp, 0, 0);
+      applyBoneAngles(rightUpLeg, swing * legAmp, 0, 0);
+      applyBoneAngles(leftLeg, -Math.max(0, swing) * kneeAmp, 0, 0);
+      applyBoneAngles(rightLeg, -Math.max(0, -swing) * kneeAmp, 0, 0);
     }
 
     if (this.characterModel) {
-      const bobAmp = this.rig ? 0.03 : 0.055;
-      this.characterModel.position.y = this.characterBaseY + Math.abs(Math.sin(this.walkPhase)) * bobAmp * this.walkBlend;
+      const walkBob = Math.abs(Math.sin(this.walkPhase)) * (0.028 + sprintBlend * 0.034) * this.walkBlend;
+      const idleRise = (breath * 0.5 + 0.5) * 0.008 * idleBlend;
+      this.characterModel.position.y = this.characterBaseY + walkBob + idleRise;
     }
+  }
+
+  setAnalogInput(rightX, forwardY, sprint = false) {
+    this.analog.x = Math.max(-1, Math.min(1, Number(rightX) || 0));
+    this.analog.y = Math.max(-1, Math.min(1, Number(forwardY) || 0));
+    this.analog.sprint = Boolean(sprint);
+  }
+
+  setSurface(surface) {
+    this.surface = surface === 'wood' ? 'wood' : 'tile';
+  }
+
+  setFirstPersonMode(isFP) {
+    const next = Boolean(isFP);
+    if (this.isFirstPerson === next) return;
+    this.isFirstPerson = next;
+    if (this.characterModel) {
+      this.characterModel.visible = !next;
+    }
+    if (this.placeholderMesh && !this.characterModel) {
+      this.placeholderMesh.visible = !next;
+    }
+  }
+
+  getMovementState() {
+    const speed = Math.hypot(this.velX, this.velZ);
+    const isMoving = speed > 0.15;
+    const isSprinting = isMoving && this.keys.sprint && speed > PLAYER_CONFIG.WALK_SPEED + 0.6;
+    const speedRatio = Math.min(1, speed / PLAYER_CONFIG.RUN_SPEED);
+    return { isMoving, isSprinting, speedRatio };
   }
 
   setEnabled(enabled) {
@@ -377,6 +518,7 @@ export class PlayerController {
       this.keys.backward = false;
       this.keys.left = false;
       this.keys.right = false;
+      this.keys.sprint = false;
     }
   }
 
@@ -399,6 +541,10 @@ export class PlayerController {
       case 'ArrowRight':
         this.keys.right = true;
         break;
+      case 'ShiftLeft':
+      case 'ShiftRight':
+        this.keys.sprint = true;
+        break;
     }
   }
 
@@ -420,39 +566,73 @@ export class PlayerController {
       case 'ArrowRight':
         this.keys.right = false;
         break;
+      case 'ShiftLeft':
+      case 'ShiftRight':
+        this.keys.sprint = false;
+        break;
     }
   }
 
   /**
-   * Memperbarui posisi, rotasi, dan elevasi lantai pemain setiap frame.
+   * Memperbarui posisi, momentum berjalan/berlari (Shift), rotasi, dan elevasi lantai pemain setiap frame.
    * @param {number} dt - Delta time (detik)
    * @param {number} cameraYaw - Sudut yaw kamera aktif (radian)
    */
   update(dt, cameraYaw) {
-    if (!this.enabled) {
-      this.updateCharacterAnimation(dt, false);
-      return;
+    let targetVelX = 0;
+    let targetVelZ = 0;
+
+    if (this.enabled) {
+      const keyForward = (this.keys.forward ? 1 : 0) - (this.keys.backward ? 1 : 0);
+      const keyRight = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
+      const useAnalog = Math.hypot(this.analog.x, this.analog.y) > 0.08;
+      const inputForward = useAnalog ? this.analog.y : keyForward;
+      const inputRight = useAnalog ? this.analog.x : keyRight;
+      const hasInput = Math.hypot(inputForward, inputRight) > 0.05;
+
+      if (hasInput) {
+        const len = Math.hypot(inputForward, inputRight);
+        const mag = Math.min(1, len);
+        const nf = inputForward / len;
+        const nr = inputRight / len;
+
+        const forwardX = -Math.sin(cameraYaw);
+        const forwardZ = -Math.cos(cameraYaw);
+        const rightX = Math.cos(cameraYaw);
+        const rightZ = -Math.sin(cameraYaw);
+
+        const moveX = forwardX * nf + rightX * nr;
+        const moveZ = forwardZ * nf + rightZ * nr;
+
+        const isSprintActive = this.keys.sprint || (useAnalog && this.analog.sprint);
+        const targetSpeed = (isSprintActive ? PLAYER_CONFIG.RUN_SPEED : PLAYER_CONFIG.WALK_SPEED) * mag;
+        targetVelX = moveX * targetSpeed;
+        targetVelZ = moveZ * targetSpeed;
+      }
     }
-    const inputForward = (this.keys.forward ? 1 : 0) - (this.keys.backward ? 1 : 0);
-    const inputRight = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
-    const isMoving = inputForward !== 0 || inputRight !== 0;
 
-    if (isMoving) {
-      const len = Math.hypot(inputForward, inputRight);
-      const nf = inputForward / len;
-      const nr = inputRight / len;
+    const hasTargetVel = targetVelX !== 0 || targetVelZ !== 0;
+    const accelRate = hasTargetVel ? PLAYER_CONFIG.ACCELERATION : PLAYER_CONFIG.DECELERATION;
+    const blend = Math.min(1, accelRate * dt);
+    this.velX += (targetVelX - this.velX) * blend;
+    this.velZ += (targetVelZ - this.velZ) * blend;
 
-      const forwardX = -Math.sin(cameraYaw);
-      const forwardZ = -Math.cos(cameraYaw);
-      const rightX = Math.cos(cameraYaw);
-      const rightZ = -Math.sin(cameraYaw);
+    const currentSpeed = Math.hypot(this.velX, this.velZ);
+    if (currentSpeed < 0.03 && !hasTargetVel) {
+      this.velX = 0;
+      this.velZ = 0;
+    }
 
-      const moveX = forwardX * nf + rightX * nr;
-      const moveZ = forwardZ * nf + rightZ * nr;
+    const isSprintInput = this.keys.sprint || (Math.hypot(this.analog.x, this.analog.y) > 0.08 && this.analog.sprint);
+    const targetSprint = hasTargetVel && isSprintInput ? 1 : 0;
+    this.sprintBlend += (targetSprint - this.sprintBlend) * Math.min(1, dt * 8);
 
-      const step = PLAYER_CONFIG.MOVE_SPEED * dt;
-      const nextX = this.group.position.x + moveX * step;
-      const nextZ = this.group.position.z + moveZ * step;
+    let turnDelta = 0;
+    if (currentSpeed > 0.08) {
+      const prevX = this.group.position.x;
+      const prevZ = this.group.position.z;
+      const nextX = prevX + this.velX * dt;
+      const nextZ = prevZ + this.velZ * dt;
 
       const resolved = this.collisionSystem.resolveHorizontal(
         nextX,
@@ -469,7 +649,7 @@ export class PlayerController {
       const inSouthWingX = clampedX >= southWingMinX && clampedX <= southWingMaxX;
       const maxAllowedZ = inSouthWingX ? ZONES.FACILITY_MAX_Z - r : BUILDING.MAX_Z - r;
 
-      let clampedZ = Math.max(BUILDING.MIN_Z + r, Math.min(maxAllowedZ, resolved.z));
+      const clampedZ = Math.max(BUILDING.MIN_Z + r, Math.min(maxAllowedZ, resolved.z));
       let finalX = clampedX;
       if (clampedZ > BUILDING.MAX_Z - r) {
         finalX = Math.max(southWingMinX, Math.min(southWingMaxX, clampedX));
@@ -478,9 +658,14 @@ export class PlayerController {
       this.group.position.x = finalX;
       this.group.position.z = clampedZ;
 
-      // Putar karakter menghadap arah gerak secara halus
-      const targetYaw = Math.atan2(-moveX, -moveZ);
+      const targetYaw = this.isFirstPerson ? cameraYaw : Math.atan2(-this.velX, -this.velZ);
       let diff = targetYaw - this.group.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      turnDelta = diff;
+      this.group.rotation.y += diff * Math.min(1, PLAYER_CONFIG.TURN_SPEED * dt);
+    } else if (this.isFirstPerson && this.enabled) {
+      let diff = cameraYaw - this.group.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       this.group.rotation.y += diff * Math.min(1, PLAYER_CONFIG.TURN_SPEED * dt);
@@ -493,7 +678,8 @@ export class PlayerController {
       this.group.position.y
     );
 
-    this.updateCharacterAnimation(dt, isMoving);
+    const walkRatio = Math.min(1, currentSpeed / PLAYER_CONFIG.WALK_SPEED);
+    this.updateCharacterAnimation(dt, walkRatio, this.sprintBlend, turnDelta);
   }
 
   getActiveFloor() {
@@ -505,6 +691,13 @@ export class PlayerController {
     this.keys.backward = false;
     this.keys.left = false;
     this.keys.right = false;
+    this.keys.sprint = false;
+    this.velX = 0;
+    this.velZ = 0;
+    this.sprintBlend = 0;
+    this.walkBlend = 0;
+    this.turnBank = 0;
+    this.lastFootstepSign = 0;
     this.group.position.set(SPAWN_POINT.x, SPAWN_POINT.y, SPAWN_POINT.z);
     this.group.rotation.y = SPAWN_POINT.yaw;
   }

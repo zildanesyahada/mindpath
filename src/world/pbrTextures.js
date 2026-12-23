@@ -16,7 +16,7 @@ let maxAnisotropy = 8;
  */
 export function setPBRAnisotropy(rendererMax) {
   if (typeof rendererMax === 'number' && rendererMax > 0) {
-    maxAnisotropy = Math.min(16, Math.max(8, rendererMax));
+    maxAnisotropy = Math.min(4, Math.max(1, rendererMax));
   }
 }
 

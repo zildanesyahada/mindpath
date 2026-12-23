@@ -1,7 +1,7 @@
-import { BUILDING, FACILITY_ROOMS, ROOM_LAYOUTS, STAIRS_U, ZONES } from '../config/constants.js';
+import { BUILDING, EXIT_DOOR, FACILITY_ROOMS, ROOM_LAYOUTS, STAIRS_U, ZONES } from '../config/constants.js';
 
-const CANVAS_SIZE = 192;
-const PADDING = 10;
+const CANVAS_SIZE = 210;
+const NAV_SCALE = 8.4; // px per meter (zoom navigasi GPS lokal)
 
 export class Minimap {
   /**
@@ -12,159 +12,257 @@ export class Minimap {
     this.canvas.width = CANVAS_SIZE;
     this.canvas.height = CANVAS_SIZE;
     this.ctx = canvas.getContext('2d');
-
-    this.minX = BUILDING.MIN_X;
-    this.maxX = BUILDING.MAX_X;
-    this.minZ = BUILDING.MIN_Z;
-    this.maxZ = ZONES.FACILITY_MAX_Z; // +13
-
-    this.worldW = this.maxX - this.minX; // 46
-    this.worldD = this.maxZ - this.minZ; // 23
-    this.scale = Math.min(
-      (CANVAS_SIZE - PADDING * 2) / this.worldW,
-      (CANVAS_SIZE - PADDING * 2) / this.worldD
-    );
-    this.offsetX = (CANVAS_SIZE - this.worldW * this.scale) / 2;
-    this.offsetY = (CANVAS_SIZE - this.worldD * this.scale) / 2;
-  }
-
-  toCanvasX(worldX) {
-    return this.offsetX + (worldX - this.minX) * this.scale;
-  }
-
-  toCanvasY(worldZ) {
-    return this.offsetY + (worldZ - this.minZ) * this.scale;
   }
 
   /**
-   * Menggambar ulang denah Linear Campus Wing + Sayap Fasilitas Selatan sesuai lantai aktif.
+   * Menggambar GPS Minimap berorientasi arah pandang (Heading-Up)
+   * yang terpusat pada pemain dan dipadukan dengan Tilted Perspective CSS.
    * @param {{ x: number, z: number }} playerPos
-   * @param {number} playerYaw
+   * @param {number} viewYaw
    * @param {number} activeFloor
    * @param {Set<string> | string[]} [completedRooms]
+   * @param {Array<{x: number, z: number, floor: number}> | null} [guidePath]
+   * @param {boolean} [allCompleted]
    */
-  update(playerPos, playerYaw, activeFloor, completedRooms = []) {
+  update(playerPos, viewYaw, activeFloor, completedRooms = [], guidePath = null, allCompleted = false) {
     const ctx = this.ctx;
     const completedSet = completedRooms instanceof Set ? completedRooms : new Set(completedRooms);
+    const half = CANVAS_SIZE / 2;
 
     ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-    ctx.fillStyle = '#F9FAFB';
+
+    // Latar luar kampus lembut
+    ctx.fillStyle = '#E2E8F0';
     ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 
-    // Latar sayap utama (X: -23..+23, Z: -10..+5)
-    const bX = this.toCanvasX(BUILDING.MIN_X);
-    const bY = this.toCanvasY(BUILDING.MIN_Z);
-    const bW = (BUILDING.MAX_X - BUILDING.MIN_X) * this.scale;
-    const bH = (BUILDING.MAX_Z - BUILDING.MIN_Z) * this.scale;
+    ctx.save();
+    ctx.translate(half, half);
+    ctx.rotate(viewYaw);
+    ctx.translate(-playerPos.x * NAV_SCALE, -playerPos.z * NAV_SCALE);
 
+    const drawUprightText = (text, wx, wz, font, color) => {
+      ctx.save();
+      ctx.translate(wx * NAV_SCALE, wz * NAV_SCALE);
+      ctx.rotate(-viewYaw);
+      ctx.font = font;
+      ctx.fillStyle = color;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    };
+
+    // Sayap utama kampus
     ctx.fillStyle = '#FFFFFF';
-    ctx.strokeStyle = '#CBD5E1';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(bX, bY, bW, bH);
-    ctx.strokeRect(bX, bY, bW, bH);
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 2;
+    ctx.fillRect(
+      BUILDING.MIN_X * NAV_SCALE,
+      BUILDING.MIN_Z * NAV_SCALE,
+      (BUILDING.MAX_X - BUILDING.MIN_X) * NAV_SCALE,
+      (BUILDING.MAX_Z - BUILDING.MIN_Z) * NAV_SCALE
+    );
+    ctx.strokeRect(
+      BUILDING.MIN_X * NAV_SCALE,
+      BUILDING.MIN_Z * NAV_SCALE,
+      (BUILDING.MAX_X - BUILDING.MIN_X) * NAV_SCALE,
+      (BUILDING.MAX_Z - BUILDING.MIN_Z) * NAV_SCALE
+    );
 
-    // Zona Kiri: Foyer (Lt 1) / Lounge (Lt 2)
-    const fX = this.toCanvasX(BUILDING.MIN_X);
-    const fY = this.toCanvasY(BUILDING.MIN_Z);
-    const fW = (ZONES.LEFT_END_X - BUILDING.MIN_X) * this.scale;
-    const fH = (BUILDING.MAX_Z - BUILDING.MIN_Z) * this.scale;
+    // Zona Foyer / Lounge
     ctx.fillStyle = '#F8FAFC';
-    ctx.fillRect(fX, fY, fW, fH);
-    ctx.strokeStyle = '#E2E8F0';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(fX, fY, fW, fH);
+    ctx.fillRect(
+      BUILDING.MIN_X * NAV_SCALE,
+      BUILDING.MIN_Z * NAV_SCALE,
+      (ZONES.LEFT_END_X - BUILDING.MIN_X) * NAV_SCALE,
+      (BUILDING.MAX_Z - BUILDING.MIN_Z) * NAV_SCALE
+    );
+    drawUprightText(
+      activeFloor === 1 ? 'FOYER' : 'LOUNGE',
+      (BUILDING.MIN_X + ZONES.LEFT_END_X) / 2,
+      (BUILDING.MIN_Z + BUILDING.MAX_Z) / 2,
+      'bold 9px "Segoe UI", system-ui, sans-serif',
+      '#64748B'
+    );
 
-    ctx.fillStyle = '#64748B';
-    ctx.font = '600 7px "Segoe UI", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(activeFloor === 1 ? 'FOYER' : 'LOUNGE', fX + fW / 2, fY + fH / 2);
+    // Koridor Utama
+    ctx.fillStyle = '#EFF6FF';
+    ctx.fillRect(
+      ZONES.LEFT_END_X * NAV_SCALE,
+      0,
+      (ZONES.RIGHT_START_X - ZONES.LEFT_END_X) * NAV_SCALE,
+      BUILDING.MAX_Z * NAV_SCALE
+    );
 
-    // Koridor Utama (X: -15..+15, Z: 0..+5)
-    const cX = this.toCanvasX(ZONES.LEFT_END_X);
-    const cY = this.toCanvasY(0);
-    const cW = (ZONES.RIGHT_START_X - ZONES.LEFT_END_X) * this.scale;
-    const cH = (BUILDING.MAX_Z - 0) * this.scale;
-    ctx.fillStyle = '#F1F5F9';
-    ctx.fillRect(cX, cY, cW, cH);
-
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '600 6.5px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('KORIDOR UTAMA', cX + cW / 2, cY + cH / 2);
-
-    // 3 Kelas Asesmen (C1-C3 atau C4-C6) berwarna biru kobalt / hijau jika selesai
+    // 3 Ruangan Asesmen pada lantai aktif
     for (const room of ROOM_LAYOUTS) {
       if (room.floor !== activeFloor) continue;
       const { minX, maxX, minZ, maxZ } = room.bounds;
-      const rx = this.toCanvasX(minX);
-      const ry = this.toCanvasY(minZ);
-      const rw = (maxX - minX) * this.scale;
-      const rh = (maxZ - minZ) * this.scale;
       const isDone = completedSet.has(room.code);
 
-      ctx.fillStyle = isDone ? '#DCFCE7' : '#EFF6FF';
-      ctx.strokeStyle = isDone ? '#22C55E' : '#2563EB';
-      ctx.lineWidth = 1.25;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.fillStyle = isDone ? '#DCFCE7' : '#DBEAFE';
+      ctx.strokeStyle = isDone ? '#16A34A' : '#2563EB';
+      ctx.lineWidth = 2;
+      ctx.fillRect(
+        minX * NAV_SCALE,
+        minZ * NAV_SCALE,
+        (maxX - minX) * NAV_SCALE,
+        (maxZ - minZ) * NAV_SCALE
+      );
+      ctx.strokeRect(
+        minX * NAV_SCALE,
+        minZ * NAV_SCALE,
+        (maxX - minX) * NAV_SCALE,
+        (maxZ - minZ) * NAV_SCALE
+      );
 
-      ctx.fillStyle = isDone ? '#16A34A' : '#1E40AF';
-      ctx.font = 'bold 9px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(room.code, rx + rw / 2, ry + rh / 2);
+      drawUprightText(
+        isDone ? `${room.code} ✓` : room.code,
+        (minX + maxX) / 2,
+        (minZ + maxZ) / 2,
+        'bold 11px "Segoe UI", system-ui, sans-serif',
+        isDone ? '#15803D' : '#1E40AF'
+      );
     }
 
-    // 4 Ruangan Fasilitas Selatan (Z: +5..+13) dengan warna abu-abu lembut
+    // 4 Ruangan Fasilitas Selatan pada lantai aktif
     for (const fac of FACILITY_ROOMS) {
       if (fac.floor !== activeFloor) continue;
       const { minX, maxX, minZ, maxZ } = fac.bounds;
-      const rx = this.toCanvasX(minX);
-      const ry = this.toCanvasY(minZ);
-      const rw = (maxX - minX) * this.scale;
-      const rh = (maxZ - minZ) * this.scale;
-
       ctx.fillStyle = '#F1F5F9';
       ctx.strokeStyle = '#94A3B8';
-      ctx.lineWidth = 1;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeRect(rx, ry, rw, rh);
-
-      ctx.fillStyle = '#475569';
-      ctx.font = '600 7.5px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(fac.shortLabel, rx + rw / 2, ry + rh / 2);
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(
+        minX * NAV_SCALE,
+        minZ * NAV_SCALE,
+        (maxX - minX) * NAV_SCALE,
+        (maxZ - minZ) * NAV_SCALE
+      );
+      ctx.strokeRect(
+        minX * NAV_SCALE,
+        minZ * NAV_SCALE,
+        (maxX - minX) * NAV_SCALE,
+        (maxZ - minZ) * NAV_SCALE
+      );
+      drawUprightText(
+        fac.shortLabel,
+        (minX + maxX) / 2,
+        (minZ + maxZ) / 2,
+        '600 9px "Segoe UI", system-ui, sans-serif',
+        '#475569'
+      );
     }
 
-    // Zona Kanan: Ruang Tangga Bentuk U
-    const sX = this.toCanvasX(ZONES.RIGHT_START_X);
-    const sY = this.toCanvasY(STAIRS_U.FLIGHT2_MIN_Z);
-    const sW = (BUILDING.MAX_X - ZONES.RIGHT_START_X) * this.scale;
-    const sH = (STAIRS_U.FLIGHT1_MAX_Z - STAIRS_U.FLIGHT2_MIN_Z) * this.scale;
+    // Ruang Tangga U
     ctx.fillStyle = '#E0F2FE';
-    ctx.strokeStyle = '#60A5FA';
-    ctx.lineWidth = 1;
-    ctx.fillRect(sX, sY, sW, sH);
-    ctx.strokeRect(sX, sY, sW, sH);
+    ctx.strokeStyle = '#0284C7';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(
+      ZONES.RIGHT_START_X * NAV_SCALE,
+      STAIRS_U.FLIGHT2_MIN_Z * NAV_SCALE,
+      (BUILDING.MAX_X - ZONES.RIGHT_START_X) * NAV_SCALE,
+      (STAIRS_U.FLIGHT1_MAX_Z - STAIRS_U.FLIGHT2_MIN_Z) * NAV_SCALE
+    );
+    ctx.strokeRect(
+      ZONES.RIGHT_START_X * NAV_SCALE,
+      STAIRS_U.FLIGHT2_MIN_Z * NAV_SCALE,
+      (BUILDING.MAX_X - ZONES.RIGHT_START_X) * NAV_SCALE,
+      (STAIRS_U.FLIGHT1_MAX_Z - STAIRS_U.FLIGHT2_MIN_Z) * NAV_SCALE
+    );
+    drawUprightText(
+      'TANGGA',
+      (ZONES.RIGHT_START_X + BUILDING.MAX_X) / 2,
+      (STAIRS_U.FLIGHT2_MIN_Z + STAIRS_U.FLIGHT1_MAX_Z) / 2,
+      'bold 8.5px "Segoe UI", system-ui, sans-serif',
+      '#0369A1'
+    );
 
-    ctx.fillStyle = '#1D4ED8';
-    ctx.font = 'bold 6.5px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('TANGGA U', sX + sW / 2, sY + sH / 2);
+    // Pintu KELUAR (Lantai 1)
+    if (activeFloor === 1) {
+      const ex = EXIT_DOOR.x * NAV_SCALE;
+      const ez = EXIT_DOOR.z * NAV_SCALE;
+      ctx.fillStyle = allCompleted ? '#16A34A' : '#475569';
+      ctx.fillRect(ex - 4, ez - 12, 8, 24);
+      drawUprightText(
+        'KELUAR',
+        EXIT_DOOR.x + 2.2,
+        EXIT_DOOR.z,
+        'bold 8px "Segoe UI", system-ui, sans-serif',
+        allCompleted ? '#15803D' : '#475569'
+      );
+    }
 
-    // Penanda posisi & arah hadap pemain
-    const px = this.toCanvasX(playerPos.x);
-    const py = this.toCanvasY(playerPos.z);
+    // Rute Navigasi A*
+    if (Array.isArray(guidePath) && guidePath.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = allCompleted ? '#16A34A' : '#0284C7';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      let started = false;
+      let lastPt = null;
+      for (const wp of guidePath) {
+        if (wp.floor !== activeFloor) {
+          started = false;
+          continue;
+        }
+        const gx = wp.x * NAV_SCALE;
+        const gz = wp.z * NAV_SCALE;
+        if (!started) {
+          ctx.moveTo(gx, gz);
+          started = true;
+        } else {
+          ctx.lineTo(gx, gz);
+        }
+        lastPt = { gx, gz };
+      }
+      ctx.stroke();
 
+      if (lastPt) {
+        ctx.beginPath();
+        ctx.arc(lastPt.gx, lastPt.gz, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = allCompleted ? '#22C55E' : '#38BDF8';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    // Kerucut arah pandang (FOV cone) & Ikon Chevron GPS di tengah peta
     ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(-playerYaw);
+    ctx.translate(half, half);
+
+    const coneGrad = ctx.createRadialGradient(0, 0, 4, 0, -28, 42);
+    coneGrad.addColorStop(0, 'rgba(37, 99, 235, 0.32)');
+    coneGrad.addColorStop(1, 'rgba(37, 99, 235, 0.0)');
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-24, -44);
+    ctx.arc(0, 0, 50, -Math.PI / 2 - 0.48, -Math.PI / 2 + 0.48);
+    ctx.closePath();
+    ctx.fill();
+
+    // Lingkaran dasar + Chevron GPS modern
+    ctx.beginPath();
+    ctx.arc(0, 0, 11, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fill();
 
     ctx.beginPath();
-    ctx.moveTo(0, -6.5);
-    ctx.lineTo(4.5, 5);
-    ctx.lineTo(0, 2.8);
-    ctx.lineTo(-4.5, 5);
+    ctx.moveTo(0, -8.5);
+    ctx.lineTo(7, 6.5);
+    ctx.lineTo(0, 3);
+    ctx.lineTo(-7, 6.5);
     ctx.closePath();
     ctx.fillStyle = '#2563EB';
     ctx.fill();
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.6;
     ctx.strokeStyle = '#FFFFFF';
     ctx.stroke();
 

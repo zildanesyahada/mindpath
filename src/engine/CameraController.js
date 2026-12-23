@@ -1,30 +1,38 @@
 import * as THREE from 'three';
 import { BUILDING, CAMERA_CONFIG, SPAWN_POINT, ZONES } from '../config/constants.js';
+import { playZoomTick } from '../systems/soundEffects.js';
 
 /**
- * Kontroler Kamera 3rd-Person Anti-Tembus
- * - Mendukung Pointer Lock (klik canvas) dan Drag Mouse
- * - Raycast dari titik fokus karakter ke posisi ideal kamera untuk mencegah tembus dinding/plafon
+ * Kontroler Kamera 3rd-Person <-> First-Person dengan Scroll Zoom & Anti-Tembus
+ * - Mendukung Pointer Lock (klik canvas), Drag Mouse, dan Alt bebas-kursor
+ * - Scroll mouse mengatur jarak kamera hingga mode First-Person
  */
 export class CameraController {
   /**
    * @param {THREE.PerspectiveCamera} camera
    * @param {HTMLElement} domElement
    * @param {THREE.Object3D[]} occluders
+   * @param {{ onCanvasClick?: () => void }} [options]
    */
-  constructor(camera, domElement, occluders = []) {
+  constructor(camera, domElement, occluders = [], options = {}) {
     this.camera = camera;
     this.domElement = domElement;
     this.occluders = occluders;
+    this.onCanvasClick = options.onCanvasClick || null;
 
     this.yaw = SPAWN_POINT.yaw;
     this.pitch = 0.28;
     this.enabled = true;
+    this.lookEnabled = true;
     this.orbitAngle = 0.35;
     this.transitionAlpha = 1;
     this.isDragging = false;
     this.lastMouseX = 0;
     this.lastMouseY = 0;
+
+    this.targetDistance = CAMERA_CONFIG.DISTANCE;
+    this.currentDistance = CAMERA_CONFIG.DISTANCE;
+    this.isSprinting = false;
 
     this.raycaster = new THREE.Raycaster();
     this.focusPoint = new THREE.Vector3();
@@ -35,11 +43,25 @@ export class CameraController {
     this.onMouseMove = this.handleMouseMove.bind(this);
     this.onMouseUp = this.handleMouseUp.bind(this);
     this.onClick = this.handleClick.bind(this);
+    this.onWheel = this.handleWheel.bind(this);
+    this.onTouchStart = this.handleTouchStart.bind(this);
+    this.onTouchMove = this.handleTouchMove.bind(this);
+    this.onTouchEnd = this.handleTouchEnd.bind(this);
+
+    this.lookTouchId = null;
+    this.lastTouchX = 0;
+    this.lastTouchY = 0;
+    this.lastPinchDist = null;
 
     this.domElement.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mouseup', this.onMouseUp);
     this.domElement.addEventListener('click', this.onClick);
+    this.domElement.addEventListener('wheel', this.onWheel, { passive: false });
+    this.domElement.addEventListener('touchstart', this.onTouchStart, { passive: false });
+    this.domElement.addEventListener('touchmove', this.onTouchMove, { passive: false });
+    this.domElement.addEventListener('touchend', this.onTouchEnd, { passive: true });
+    this.domElement.addEventListener('touchcancel', this.onTouchEnd, { passive: true });
   }
 
   setEnabled(enabled) {
@@ -48,6 +70,109 @@ export class CameraController {
       this.isDragging = false;
       if (document.pointerLockElement === this.domElement && document.exitPointerLock) {
         document.exitPointerLock();
+      }
+    }
+  }
+
+  setLookEnabled(enabled) {
+    this.lookEnabled = Boolean(enabled);
+    if (!this.lookEnabled) {
+      this.isDragging = false;
+    }
+  }
+
+  setSprinting(sprinting) {
+    this.isSprinting = Boolean(sprinting);
+  }
+
+  isFirstPerson() {
+    return this.currentDistance < CAMERA_CONFIG.FIRST_PERSON_THRESHOLD;
+  }
+
+  toggleFirstPerson() {
+    if (this.targetDistance < CAMERA_CONFIG.FIRST_PERSON_THRESHOLD) {
+      this.targetDistance = CAMERA_CONFIG.DISTANCE;
+      playZoomTick(false);
+    } else {
+      this.targetDistance = 0;
+      playZoomTick(true);
+    }
+  }
+
+  handleTouchStart(e) {
+    if (!this.enabled || !this.lookEnabled) return;
+    if (e.touches.length === 1 && this.lookTouchId === null) {
+      const t = e.changedTouches[0];
+      this.lookTouchId = t.identifier;
+      this.lastTouchX = t.clientX;
+      this.lastTouchY = t.clientY;
+    } else if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      this.lastPinchDist = Math.hypot(dx, dy);
+    }
+  }
+
+  handleTouchMove(e) {
+    if (!this.enabled || !this.lookEnabled) return;
+    if (e.touches.length === 2 && this.lastPinchDist !== null) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const delta = (this.lastPinchDist - dist) * 0.025;
+      this.lastPinchDist = dist;
+
+      if (delta > 0.01) {
+        // Zoom OUT (cubit ke dalam): langsung keluar dari First-Person jika sedang di 0
+        if (this.targetDistance < CAMERA_CONFIG.FIRST_PERSON_THRESHOLD) {
+          this.targetDistance = Math.min(CAMERA_CONFIG.MAX_ZOOM_DISTANCE, 1.2 + delta);
+        } else {
+          this.targetDistance = Math.min(
+            CAMERA_CONFIG.MAX_ZOOM_DISTANCE,
+            this.targetDistance + delta
+          );
+        }
+      } else if (delta < -0.01) {
+        // Zoom IN (lebarkan 2 jari): masuk ke First-Person saat melewati ambang batas
+        const next = this.targetDistance + delta;
+        this.targetDistance = next < CAMERA_CONFIG.FIRST_PERSON_THRESHOLD ? 0 : next;
+      }
+      return;
+    }
+
+    if (this.lookTouchId !== null) {
+      for (const t of e.changedTouches) {
+        if (t.identifier === this.lookTouchId) {
+          e.preventDefault();
+          const dx = t.clientX - this.lastTouchX;
+          const dy = t.clientY - this.lastTouchY;
+          this.lastTouchX = t.clientX;
+          this.lastTouchY = t.clientY;
+
+          const minPitch = this.isFirstPerson() ? -0.95 : CAMERA_CONFIG.MIN_PITCH;
+          const maxPitch = this.isFirstPerson() ? 1.05 : CAMERA_CONFIG.MAX_PITCH;
+          this.yaw -= dx * CAMERA_CONFIG.SENSITIVITY * 1.45;
+          this.pitch = Math.max(
+            minPitch,
+            Math.min(maxPitch, this.pitch + dy * CAMERA_CONFIG.SENSITIVITY * 1.3)
+          );
+          break;
+        }
+      }
+    }
+  }
+
+  handleTouchEnd(e) {
+    if (e.touches.length < 2) {
+      this.lastPinchDist = null;
+    }
+    if (this.lookTouchId !== null) {
+      for (const t of e.changedTouches) {
+        if (t.identifier === this.lookTouchId) {
+          this.lookTouchId = null;
+          break;
+        }
       }
     }
   }
@@ -69,7 +194,36 @@ export class CameraController {
     this.yaw = SPAWN_POINT.yaw;
     this.pitch = 0.28;
     this.isDragging = false;
+    this.lookEnabled = true;
     this.transitionAlpha = 1;
+    this.targetDistance = CAMERA_CONFIG.DISTANCE;
+    this.currentDistance = CAMERA_CONFIG.DISTANCE;
+    this.isSprinting = false;
+    if (this.camera.fov !== CAMERA_CONFIG.BASE_FOV) {
+      this.camera.fov = CAMERA_CONFIG.BASE_FOV;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  handleWheel(e) {
+    if (!this.enabled || !this.lookEnabled) return;
+    e.preventDefault();
+
+    const zoomIn = e.deltaY < 0;
+    const step = 0.65;
+
+    if (zoomIn) {
+      const next = this.targetDistance - step;
+      this.targetDistance = next < CAMERA_CONFIG.FIRST_PERSON_THRESHOLD ? 0 : next;
+    } else {
+      if (this.targetDistance < CAMERA_CONFIG.FIRST_PERSON_THRESHOLD) {
+        this.targetDistance = 1.25;
+      } else {
+        this.targetDistance = Math.min(CAMERA_CONFIG.MAX_ZOOM_DISTANCE, this.targetDistance + step);
+      }
+    }
+
+    playZoomTick(zoomIn);
   }
 
   updateCinematicOrbit(dt) {
@@ -83,16 +237,13 @@ export class CameraController {
 
   handleClick() {
     if (!this.enabled) return;
-    if (document.pointerLockElement !== this.domElement && this.domElement.requestPointerLock) {
-      const lockPromise = this.domElement.requestPointerLock();
-      if (lockPromise && typeof lockPromise.catch === 'function') {
-        lockPromise.catch(() => {});
-      }
-    }
+    this.onCanvasClick?.();
+    if (!this.lookEnabled) return;
+    this.requestLock();
   }
 
   handleMouseDown(e) {
-    if (!this.enabled) return;
+    if (!this.enabled || !this.lookEnabled) return;
     this.isDragging = true;
     this.lastMouseX = e.clientX;
     this.lastMouseY = e.clientY;
@@ -103,7 +254,7 @@ export class CameraController {
   }
 
   handleMouseMove(e) {
-    if (!this.enabled) return;
+    if (!this.enabled || !this.lookEnabled) return;
     let dx = 0;
     let dy = 0;
 
@@ -119,19 +270,39 @@ export class CameraController {
       return;
     }
 
+    const minPitch = this.isFirstPerson() ? -0.95 : CAMERA_CONFIG.MIN_PITCH;
+    const maxPitch = this.isFirstPerson() ? 1.05 : CAMERA_CONFIG.MAX_PITCH;
+
     this.yaw -= dx * CAMERA_CONFIG.SENSITIVITY;
-    this.pitch = Math.max(
-      CAMERA_CONFIG.MIN_PITCH,
-      Math.min(CAMERA_CONFIG.MAX_PITCH, this.pitch + dy * CAMERA_CONFIG.SENSITIVITY)
-    );
+    this.pitch = Math.max(minPitch, Math.min(maxPitch, this.pitch + dy * CAMERA_CONFIG.SENSITIVITY));
   }
 
   /**
-   * Memperbarui posisi kamera mengikuti target dengan raycast anti-tembus.
+   * Memperbarui posisi kamera (First-Person atau 3rd-Person anti-tembus) serta FOV dinamis saat berlari.
    * @param {THREE.Vector3} targetPosition
    * @param {number} [dt=0.016]
    */
   update(targetPosition, dt = 0.016) {
+    this.currentDistance += (this.targetDistance - this.currentDistance) * Math.min(1, dt * 12);
+
+    const targetFov = this.isSprinting ? CAMERA_CONFIG.SPRINT_FOV : CAMERA_CONFIG.BASE_FOV;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 8);
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (this.isFirstPerson()) {
+      const eyeY = targetPosition.y + CAMERA_CONFIG.FIRST_PERSON_EYE_HEIGHT;
+      this.camera.position.set(targetPosition.x, eyeY, targetPosition.z);
+
+      const cosPitch = Math.cos(this.pitch);
+      const lookX = targetPosition.x - Math.sin(this.yaw) * cosPitch;
+      const lookY = eyeY - Math.sin(this.pitch);
+      const lookZ = targetPosition.z - Math.cos(this.yaw) * cosPitch;
+      this.camera.lookAt(lookX, lookY, lookZ);
+      return;
+    }
+
     this.focusPoint.set(
       targetPosition.x,
       targetPosition.y + CAMERA_CONFIG.HEIGHT_OFFSET,
@@ -143,17 +314,17 @@ export class CameraController {
     const sinYaw = Math.sin(this.yaw);
     const cosYaw = Math.cos(this.yaw);
 
+    const activeDist = Math.max(CAMERA_CONFIG.MIN_DISTANCE, this.currentDistance);
     this.idealOffset.set(
-      CAMERA_CONFIG.DISTANCE * cosPitch * sinYaw,
-      CAMERA_CONFIG.DISTANCE * sinPitch,
-      CAMERA_CONFIG.DISTANCE * cosPitch * cosYaw
+      activeDist * cosPitch * sinYaw,
+      activeDist * sinPitch,
+      activeDist * cosPitch * cosYaw
     );
 
-    let finalDistance = CAMERA_CONFIG.DISTANCE;
+    let finalDistance = activeDist;
     this.rayDir.copy(this.idealOffset).normalize();
 
     if (this.occluders.length > 0) {
-      // Multi-raycast (pusat + 4 offset lateral) agar kamera tidak menembus sudut/tembok ruangan
       const right = new THREE.Vector3().crossVectors(this.rayDir, new THREE.Vector3(0, 1, 0)).normalize();
       const up = new THREE.Vector3().crossVectors(right, this.rayDir).normalize();
       const offsets = [
@@ -165,7 +336,7 @@ export class CameraController {
       ];
 
       this.raycaster.near = 0.05;
-      this.raycaster.far = CAMERA_CONFIG.DISTANCE;
+      this.raycaster.far = activeDist;
       const origin = new THREE.Vector3();
 
       for (const off of offsets) {
@@ -220,5 +391,6 @@ export class CameraController {
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('mouseup', this.onMouseUp);
     this.domElement.removeEventListener('click', this.onClick);
+    this.domElement.removeEventListener('wheel', this.onWheel);
   }
 }

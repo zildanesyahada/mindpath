@@ -1,17 +1,24 @@
+import { playClick, playHover } from '../systems/soundEffects.js';
+import { isTouchDevice } from './MobileControls.js';
+
 export class PauseMenu {
   /**
    * @param {HTMLElement} root
    * @param {{
    *   onResume?: () => void,
+   *   onOpenSettings?: () => void,
    *   onResetSession?: () => void,
-   *   onMainMenu?: () => void
+   *   onMainMenu?: () => void,
+   *   isBlocked?: () => boolean
    * }} callbacks
    */
-  constructor(root, { onResume, onResetSession, onMainMenu } = {}) {
+  constructor(root, { onResume, onOpenSettings, onResetSession, onMainMenu, isBlocked } = {}) {
     this.root = root;
     this.onResume = onResume;
+    this.onOpenSettings = onOpenSettings;
     this.onResetSession = onResetSession;
     this.onMainMenu = onMainMenu;
+    this.isBlocked = isBlocked || (() => false);
 
     this.selectedIndex = 0;
     this.isVisible = false;
@@ -49,6 +56,9 @@ export class PauseMenu {
             <button type="button" class="pause-action-btn pause-action-btn--primary" data-action="resume">
               Lanjutkan Eksplorasi
             </button>
+            <button type="button" class="pause-action-btn" data-action="settings">
+              Pengaturan (Grafik & Audio)
+            </button>
             <button type="button" class="pause-action-btn" data-action="controls">
               Panduan Kontrol
             </button>
@@ -70,11 +80,23 @@ export class PauseMenu {
           </div>
 
           <ul class="controls-guide-list">
+            ${
+              isTouchDevice()
+                ? `
+            <li><span class="key-badge">Analog Kiri</span><span>Geser untuk jalan, dorong penuh ke tepi untuk lari</span></li>
+            <li><span class="key-badge">Geser Layar</span><span>Arahkan pandangan kamera 3D</span></li>
+            <li><span class="key-badge">Cubit 2 Jari</span><span>Zoom in/out kamera hingga First-Person</span></li>
+            <li><span class="key-badge">Tombol Interaksi</span><span>Ketuk saat dekat Mentor atau Pintu Keluar</span></li>
+            <li><span class="key-badge">Minimap / Jeda</span><span>Ketuk Minimap untuk peta, ketuk Jeda di atas</span></li>
+                `
+                : `
             <li><span class="key-badge">WASD / Panah</span><span>Jalan mengelilingi koridor & ruangan</span></li>
             <li><span class="key-badge">Mouse</span><span>Arahkan pandangan kamera 3D</span></li>
             <li><span class="key-badge">Spasi</span><span>Interaksi dengan Mentor ruangan</span></li>
             <li><span class="key-badge">P</span><span>Tampilkan / sembunyikan Rute Pemandu A*</span></li>
             <li><span class="key-badge">ESC</span><span>Buka Menu Jeda / Tutup jendela</span></li>
+                `
+            }
           </ul>
 
           <button type="button" class="btn btn-primary" data-action="close-controls">Kembali ke Menu Jeda</button>
@@ -88,16 +110,19 @@ export class PauseMenu {
     this.buttons.forEach((btn, idx) => {
       btn.addEventListener('mouseenter', () => {
         if (!this.isVisible || this.controlsOpen) return;
+        if (this.selectedIndex !== idx) playHover();
         this.setSelectedIndex(idx);
       });
       btn.addEventListener('click', () => {
         if (!this.isVisible || this.controlsOpen) return;
+        playClick();
         this.setSelectedIndex(idx);
         this.executeSelected();
       });
     });
 
     this.backFromControlsBtn.addEventListener('click', () => {
+      playClick();
       this.closeControls();
     });
   }
@@ -118,6 +143,8 @@ export class PauseMenu {
 
     if (action === 'resume') {
       this.onResume?.();
+    } else if (action === 'settings') {
+      this.onOpenSettings?.();
     } else if (action === 'controls') {
       this.openControls();
     } else if (action === 'reset') {
@@ -140,7 +167,7 @@ export class PauseMenu {
   }
 
   handleKeyDown(e) {
-    if (!this.isVisible) return;
+    if (!this.isVisible || this.isBlocked()) return;
 
     if (this.controlsOpen) {
       if (e.code === 'Escape' || e.code === 'Enter') {

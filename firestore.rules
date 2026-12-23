@@ -1,0 +1,407 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId} (matches request.auth.uid) — PRIVATE (contains email)
+// Fields:
+//   - uid: string (required, immutable, matches request.auth.uid)
+//   - displayName: string (required, 1..60 chars)
+//   - schoolOrigin: string (required, 1..80 chars)
+//   - email: string (required, valid email format, <= 120 chars)
+//   - completedRooms: list<string> (required, <= 6 items, each in C1..C6)
+//   - answersByRoom: map (required, keys in C1..C6, each list of 4 ints 0|1)
+//   - riasecScores: map | null (required, null or map C1..C6 with int 1..5)
+//   - primaryCareerCode: string (required, '' or A1..A6, <= 10 chars)
+//   - primaryCareerName: string (required, <= 120 chars)
+//   - topScore: number (required, 0..5)
+//   - feedbackSubmitted: bool (required)
+//   - createdAt: timestamp (required, immutable, equals request.time on create)
+//   - updatedAt: timestamp (required, equals request.time on create/update)
+//
+// Collection: players
+// Document ID: {userId} (matches request.auth.uid) — PUBLIC PRESENCE (NO PII/email)
+// Fields:
+//   - uid: string (required, immutable, matches request.auth.uid)
+//   - displayName: string (required, 1..60 chars)
+//   - schoolOrigin: string (required, 1..80 chars)
+//   - x: number (required, -30..30)
+//   - y: number (required, -2..12)
+//   - z: number (required, -20..20)
+//   - yaw: number (required, -10..10)
+//   - floor: int (required, 1 or 2)
+//   - isMoving: bool (required)
+//   - isSprinting: bool (required)
+//   - chatText: string (required, 0..160 chars)
+//   - chatSeq: int (required, >= 0)
+//   - lastSeen: timestamp (required, equals request.time)
+//
+// Collection: chat_messages
+// Document ID: {messageId} — PUBLIC CAMPUS CHAT (NO PII/email)
+// Fields:
+//   - uid: string (required, immutable, matches request.auth.uid)
+//   - displayName: string (required, 1..60 chars)
+//   - schoolOrigin: string (required, 1..80 chars)
+//   - text: string (required, 1..160 chars)
+//   - createdAt: timestamp (required, immutable, equals request.time)
+//
+// Collection: exhibition_sessions & visitor_feedback (owner-scoped)
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.ownerUid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() <= 120 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidRoomAnswers(arr) {
+      return arr is list &&
+             arr.size() == 4 &&
+             arr[0] in [0, 1] &&
+             arr[1] in [0, 1] &&
+             arr[2] in [0, 1] &&
+             arr[3] in [0, 1];
+    }
+
+    function isValidRoomCodeList(listData) {
+      return listData is list &&
+             listData.size() <= 6 &&
+             listData.hasOnly(['C1', 'C2', 'C3', 'C4', 'C5', 'C6']);
+    }
+
+    function isValidAnswersMap(ansMap) {
+      return ansMap is map &&
+             ansMap.keys().hasOnly(['C1', 'C2', 'C3', 'C4', 'C5', 'C6']) &&
+             (!('C1' in ansMap) || isValidRoomAnswers(ansMap.C1)) &&
+             (!('C2' in ansMap) || isValidRoomAnswers(ansMap.C2)) &&
+             (!('C3' in ansMap) || isValidRoomAnswers(ansMap.C3)) &&
+             (!('C4' in ansMap) || isValidRoomAnswers(ansMap.C4)) &&
+             (!('C5' in ansMap) || isValidRoomAnswers(ansMap.C5)) &&
+             (!('C6' in ansMap) || isValidRoomAnswers(ansMap.C6));
+    }
+
+    function isValidScoreVal(v) {
+      return v is int && v >= 1 && v <= 5;
+    }
+
+    function isValidRiasecMapOrNull(scores) {
+      return scores == null ||
+             (scores is map &&
+              scores.keys().hasOnly(['C1', 'C2', 'C3', 'C4', 'C5', 'C6']) &&
+              scores.keys().hasAll(['C1', 'C2', 'C3', 'C4', 'C5', 'C6']) &&
+              isValidScoreVal(scores.C1) &&
+              isValidScoreVal(scores.C2) &&
+              isValidScoreVal(scores.C3) &&
+              isValidScoreVal(scores.C4) &&
+              isValidScoreVal(scores.C5) &&
+              isValidScoreVal(scores.C6));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUserAccount(data) {
+      return hasOnlyAllowedFields([
+               'uid',
+               'displayName',
+               'schoolOrigin',
+               'email',
+               'completedRooms',
+               'answersByRoom',
+               'riasecScores',
+               'primaryCareerCode',
+               'primaryCareerName',
+               'topScore',
+               'feedbackSubmitted',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'uid',
+               'displayName',
+               'schoolOrigin',
+               'email',
+               'completedRooms',
+               'answersByRoom',
+               'riasecScores',
+               'primaryCareerCode',
+               'primaryCareerName',
+               'topScore',
+               'feedbackSubmitted',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             validStringLength(data.uid, 1, 128) &&
+             validStringLength(data.displayName, 1, 60) &&
+             validStringLength(data.schoolOrigin, 1, 80) &&
+             isValidEmail(data.email) &&
+             isValidRoomCodeList(data.completedRooms) &&
+             isValidAnswersMap(data.answersByRoom) &&
+             isValidRiasecMapOrNull(data.riasecScores) &&
+             validStringLength(data.primaryCareerCode, 0, 10) &&
+             (data.primaryCareerCode == '' || data.primaryCareerCode in ['A1', 'A2', 'A3', 'A4', 'A5', 'A6']) &&
+             validStringLength(data.primaryCareerName, 0, 120) &&
+             data.topScore is number && data.topScore >= 0 && data.topScore <= 5 &&
+             data.feedbackSubmitted is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerPresence(data) {
+      return hasOnlyAllowedFields([
+               'uid',
+               'displayName',
+               'schoolOrigin',
+               'x',
+               'y',
+               'z',
+               'yaw',
+               'floor',
+               'isMoving',
+               'isSprinting',
+               'chatText',
+               'chatSeq',
+               'lastSeen'
+             ]) &&
+             hasRequiredFields([
+               'uid',
+               'displayName',
+               'schoolOrigin',
+               'x',
+               'y',
+               'z',
+               'yaw',
+               'floor',
+               'isMoving',
+               'isSprinting',
+               'chatText',
+               'chatSeq',
+               'lastSeen'
+             ]) &&
+             validStringLength(data.uid, 1, 128) &&
+             validStringLength(data.displayName, 1, 60) &&
+             validStringLength(data.schoolOrigin, 1, 80) &&
+             data.x is number && data.x >= -30 && data.x <= 30 &&
+             data.y is number && data.y >= -2 && data.y <= 12 &&
+             data.z is number && data.z >= -20 && data.z <= 20 &&
+             data.yaw is number && data.yaw >= -10 && data.yaw <= 10 &&
+             data.floor is int && (data.floor == 1 || data.floor == 2) &&
+             data.isMoving is bool &&
+             data.isSprinting is bool &&
+             validStringLength(data.chatText, 0, 160) &&
+             data.chatSeq is int && data.chatSeq >= 0 &&
+             data.lastSeen is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return hasOnlyAllowedFields([
+               'uid',
+               'displayName',
+               'schoolOrigin',
+               'text',
+               'createdAt'
+             ]) &&
+             hasRequiredFields([
+               'uid',
+               'displayName',
+               'schoolOrigin',
+               'text',
+               'createdAt'
+             ]) &&
+             validStringLength(data.uid, 1, 128) &&
+             validStringLength(data.displayName, 1, 60) &&
+             validStringLength(data.schoolOrigin, 1, 80) &&
+             validStringLength(data.text, 1, 160) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidSession(data) {
+      return hasOnlyAllowedFields([
+               'ownerUid',
+               'visitorName',
+               'visitorOrigin',
+               'status',
+               'completedRooms',
+               'answersByRoom',
+               'riasecScores',
+               'primaryCareerCode',
+               'primaryCareerName',
+               'topScore',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'ownerUid',
+               'visitorName',
+               'visitorOrigin',
+               'status',
+               'completedRooms',
+               'answersByRoom',
+               'riasecScores',
+               'primaryCareerCode',
+               'primaryCareerName',
+               'topScore',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             validStringLength(data.ownerUid, 1, 128) &&
+             validStringLength(data.visitorName, 1, 60) &&
+             validStringLength(data.visitorOrigin, 1, 80) &&
+             data.status in ['in_progress', 'completed'] &&
+             isValidRoomCodeList(data.completedRooms) &&
+             isValidAnswersMap(data.answersByRoom) &&
+             isValidRiasecMapOrNull(data.riasecScores) &&
+             validStringLength(data.primaryCareerCode, 0, 10) &&
+             (data.primaryCareerCode == '' || data.primaryCareerCode in ['A1', 'A2', 'A3', 'A4', 'A5', 'A6']) &&
+             validStringLength(data.primaryCareerName, 0, 120) &&
+             data.topScore is number && data.topScore >= 0 && data.topScore <= 5 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function validSessionStatusTransition() {
+      return (resource.data.status == 'in_progress' && request.resource.data.status in ['in_progress', 'completed']) ||
+             (resource.data.status == 'completed' && request.resource.data.status == 'completed');
+    }
+
+    function isValidFeedback(data) {
+      return hasOnlyAllowedFields([
+               'ownerUid',
+               'sessionId',
+               'visitorName',
+               'visitorOrigin',
+               'rating',
+               'comment',
+               'primaryCareerCode',
+               'createdAt'
+             ]) &&
+             hasRequiredFields([
+               'ownerUid',
+               'sessionId',
+               'visitorName',
+               'visitorOrigin',
+               'rating',
+               'comment',
+               'primaryCareerCode',
+               'createdAt'
+             ]) &&
+             validStringLength(data.ownerUid, 1, 128) &&
+             validStringLength(data.sessionId, 1, 100) &&
+             validStringLength(data.visitorName, 1, 60) &&
+             validStringLength(data.visitorOrigin, 1, 80) &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             validStringLength(data.comment, 0, 500) &&
+             validStringLength(data.primaryCareerCode, 0, 10) &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Profil akun privat & hasil akhir asesmen per pengguna (hanya pemilik akun)
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidUserAccount(request.resource.data) &&
+                       request.resource.data.uid == request.auth.uid &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+                       isValidUserAccount(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['uid', 'email', 'createdAt']) &&
+                       request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Posisi multiplayer & status chat bubble (tanpa PII/email; terbaca pengguna login)
+    match /players/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) &&
+                       isValidPlayerPresence(request.resource.data) &&
+                       request.resource.data.uid == request.auth.uid &&
+                       request.resource.data.lastSeen == request.time;
+      allow update: if isOwner(userId) &&
+                       isValidPlayerPresence(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['uid']) &&
+                       request.resource.data.lastSeen == request.time;
+      allow delete: if isOwner(userId);
+    }
+
+    // Pesan chat kampus real-time (append-only, tanpa PII/email)
+    match /chat_messages/{messageId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+                       isValidChatMessage(request.resource.data) &&
+                       request.resource.data.uid == request.auth.uid &&
+                       request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /exhibition_sessions/{sessionId} {
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+                       isValidSession(request.resource.data) &&
+                       request.resource.data.ownerUid == request.auth.uid &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time;
+      allow update: if isDocOwner() &&
+                       isValidSession(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+                       validSessionStatusTransition() &&
+                       request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /visitor_feedback/{feedbackId} {
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+                       isValidFeedback(request.resource.data) &&
+                       request.resource.data.ownerUid == request.auth.uid &&
+                       request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

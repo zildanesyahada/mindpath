@@ -1,6 +1,21 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { BUILDING } from '../config/constants.js';
+
+export const MENTOR_STATES = Object.freeze({
+  IDLE: 'Idle',
+  GREET: 'Greet',
+  TALKING: 'Talking',
+  DONE: 'Done'
+});
+
+const STATE_BEACON_COLORS = Object.freeze({
+  [MENTOR_STATES.IDLE]: 0x2563eb,
+  [MENTOR_STATES.GREET]: 0xf59e0b,
+  [MENTOR_STATES.TALKING]: 0x0ea5e9,
+  [MENTOR_STATES.DONE]: 0x22c55e
+});
 
 const NPC_SPECS = [
   {
@@ -37,7 +52,56 @@ const NPC_SPECS = [
     targetHeight: 1.72
   },
   {
+    id: 'mentor-c1',
+    roomCode: 'C1',
+    label: 'Mentor C1 (Pak Hendra)',
+    url: '/models/mentors/business_man_-_low_polygon_game_character.glb',
+    floor: 1,
+    x: -11.2,
+    y: 0.02,
+    z: -8.5,
+    rotY: 0,
+    targetHeight: 1.74
+  },
+  {
+    id: 'mentor-c2',
+    roomCode: 'C2',
+    label: 'Mentor C2 (Bu Nadia)',
+    url: '/models/mentors/office_lady_character.glb',
+    floor: 1,
+    x: -1.2,
+    y: 0.02,
+    z: -8.5,
+    rotY: 0,
+    targetHeight: 1.70
+  },
+  {
+    id: 'mentor-c3',
+    roomCode: 'C3',
+    label: 'Mentor C3 (Kak Raka)',
+    url: '/models/mentors/business_man_-_low_polygon_game_character.glb',
+    floor: 1,
+    x: 8.8,
+    y: 0.02,
+    z: -8.5,
+    rotY: 0,
+    targetHeight: 1.74
+  },
+  {
+    id: 'mentor-c4',
+    roomCode: 'C4',
+    label: 'Mentor C4 (Ibu Sari)',
+    url: '/models/mentors/office_lady_character.glb',
+    floor: 2,
+    x: -11.2,
+    y: BUILDING.FLOOR_HEIGHT + 0.02,
+    z: -8.5,
+    rotY: 0,
+    targetHeight: 1.70
+  },
+  {
     id: 'mentor-c5',
+    roomCode: 'C5',
     label: 'Mentor C5 (Pak Dimas)',
     url: '/models/mentors/business_man_-_low_polygon_game_character.glb',
     floor: 2,
@@ -49,6 +113,7 @@ const NPC_SPECS = [
   },
   {
     id: 'mentor-c6',
+    roomCode: 'C6',
     label: 'Mentor C6 (Bu Dewi)',
     url: '/models/mentors/office_lady_character.glb',
     floor: 2,
@@ -71,9 +136,15 @@ const NPC_SPECS = [
   }
 ];
 
+function lerpAngle(current, target, alpha) {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
+}
+
 /**
- * Mengelola pemuatan, penempatan, collider, dan animasi idle/anti-T-pose
- * untuk seluruh NPC dan Mentor 3D di Lantai 1 & Lantai 2.
+ * Mengelola pemuatan, penempatan, collider, animasi idle/anti-T-pose,
+ * serta Finite State Machine (Idle -> Greet -> Talking -> Done) untuk 6 Mentor C1-C6.
  */
 export class NPCManager {
   /**
@@ -84,31 +155,98 @@ export class NPCManager {
     this.scene = scene;
     this.collisionSystem = collisionSystem;
     this.loader = new GLTFLoader();
+    /** @type {Map<string, Promise<import('three/examples/jsm/loaders/GLTFLoader.js').GLTF>>} */
+    this.gltfCache = new Map();
     this.group = new THREE.Group();
     this.group.name = 'NPCGroup';
     this.scene.add(this.group);
 
     /** @type {THREE.AnimationMixer[]} */
     this.mixers = [];
-    /** @type {Array<{wrapper: THREE.Group, model: THREE.Object3D, baseY: number, phase: number, spineBone: THREE.Object3D | null, spineIdle: THREE.Quaternion | null, spineAxis: THREE.Vector3 | null}>} */
+    /** @type {Array<{roomCode?: string, wrapper: THREE.Group, model: THREE.Object3D, baseY: number, phase: number, spineBone: THREE.Object3D | null, spineIdle: THREE.Quaternion | null, spineAxis: THREE.Vector3 | null}>} */
     this.idleAgents = [];
+
+    /** @type {Map<string, {spec: object, state: string, completed: boolean, wrapper: THREE.Group | null, beacon: THREE.Mesh | null, beaconMat: THREE.MeshStandardMaterial | null, phase: number}>} */
+    this.mentors = new Map();
+    for (const spec of NPC_SPECS) {
+      if (spec.roomCode) {
+        this.mentors.set(spec.roomCode, {
+          spec,
+          state: MENTOR_STATES.IDLE,
+          completed: false,
+          wrapper: null,
+          beacon: null,
+          beaconMat: null,
+          phase: Math.random() * Math.PI * 2
+        });
+      }
+    }
   }
 
   loadAll() {
     for (const spec of NPC_SPECS) {
-      // Daftarkan collider langsung agar konsisten sejak awal permainan
       this.collisionSystem.addCenteredCollider(spec.floor, spec.x, spec.z, 0.65, 0.65, spec.id);
       this.loadSingleNPC(spec);
     }
   }
 
+  /**
+   * Menetapkan status selesai pada Mentor (mengunci FSM ke Done atau kembali ke Idle).
+   * @param {string} roomCode
+   * @param {boolean} isCompleted
+   */
+  setMentorCompleted(roomCode, isCompleted) {
+    const entry = this.mentors.get(roomCode);
+    if (!entry) return;
+    entry.completed = Boolean(isCompleted);
+    this.applyMentorStateVisual(entry, entry.completed ? MENTOR_STATES.DONE : MENTOR_STATES.IDLE);
+  }
+
+  /**
+   * Mengembalikan seluruh Mentor C1-C6 ke state Idle.
+   */
+  resetAllMentors() {
+    for (const entry of this.mentors.values()) {
+      entry.completed = false;
+      this.applyMentorStateVisual(entry, MENTOR_STATES.IDLE);
+    }
+  }
+
+  /**
+   * Mengambil state FSM Mentor saat ini.
+   * @param {string} roomCode
+   * @returns {string}
+   */
+  getMentorState(roomCode) {
+    return this.mentors.get(roomCode)?.state ?? MENTOR_STATES.IDLE;
+  }
+
+  applyMentorStateVisual(entry, nextState) {
+    entry.state = nextState;
+    if (entry.beaconMat) {
+      const colorHex = STATE_BEACON_COLORS[nextState] ?? STATE_BEACON_COLORS[MENTOR_STATES.IDLE];
+      entry.beaconMat.color.setHex(colorHex);
+      entry.beaconMat.emissive.setHex(colorHex);
+    }
+  }
+
+  getCachedGLTF(encodedUrl) {
+    if (!this.gltfCache.has(encodedUrl)) {
+      const promise = new Promise((resolve, reject) => {
+        this.loader.load(encodedUrl, resolve, undefined, reject);
+      });
+      this.gltfCache.set(encodedUrl, promise);
+    }
+    return this.gltfCache.get(encodedUrl);
+  }
+
   loadSingleNPC(spec) {
     const encodedUrl = encodeURI(spec.url);
-    this.loader.load(
-      encodedUrl,
-      (gltf) => {
-        const model = gltf.scene || gltf.scenes?.[0];
-        if (!model) return;
+    this.getCachedGLTF(encodedUrl)
+      .then((gltf) => {
+        const sourceScene = gltf.scene || gltf.scenes?.[0];
+        if (!sourceScene) return;
+        const model = SkeletonUtils.clone(sourceScene);
 
         model.traverse((child) => {
           if (!child.isMesh) return;
@@ -136,6 +274,33 @@ export class NPCManager {
         wrapper.position.set(spec.x, spec.y, spec.z);
         wrapper.rotation.y = spec.rotY;
         wrapper.add(model);
+
+        if (spec.roomCode) {
+          const mentorEntry = this.mentors.get(spec.roomCode);
+          if (mentorEntry) {
+            const colorHex =
+              STATE_BEACON_COLORS[mentorEntry.state] ?? STATE_BEACON_COLORS[MENTOR_STATES.IDLE];
+            const beaconMat = new THREE.MeshStandardMaterial({
+              color: colorHex,
+              emissive: colorHex,
+              emissiveIntensity: 0.7,
+              roughness: 0.25,
+              metalness: 0.2
+            });
+            const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), beaconMat);
+            beacon.position.set(0, spec.targetHeight + 0.35, 0);
+            wrapper.add(beacon);
+
+            mentorEntry.wrapper = wrapper;
+            mentorEntry.beacon = beacon;
+            mentorEntry.beaconMat = beaconMat;
+            this.applyMentorStateVisual(
+              mentorEntry,
+              mentorEntry.completed ? MENTOR_STATES.DONE : mentorEntry.state
+            );
+          }
+        }
+
         this.group.add(wrapper);
 
         const anims = gltf.animations || [];
@@ -148,6 +313,7 @@ export class NPCManager {
         } else {
           const idleRig = this.applyAntiTPoseIdle(model, wrapper);
           this.idleAgents.push({
+            roomCode: spec.roomCode,
             wrapper,
             model,
             baseY: model.position.y,
@@ -155,12 +321,10 @@ export class NPCManager {
             ...idleRig
           });
         }
-      },
-      undefined,
-      (err) => {
+      })
+      .catch((err) => {
         console.error('[NPCManager] Gagal memuat:', encodedUrl, err);
-      }
-    );
+      });
   }
 
   /**
@@ -173,50 +337,57 @@ export class NPCManager {
       if (obj.isBone && obj.name) {
         const key = obj.name
           .toLowerCase()
-          .replace(/^mixamorig:?/i, '')
-          .replace(/^wolf3d_?/i, '')
+          .replace(/^mixamorig[:_.]?/i, '')
           .replace(/[^a-z0-9]/g, '');
-        boneMap.set(key, obj);
+        if (!boneMap.has(key)) {
+          boneMap.set(key, obj);
+        }
       }
     });
 
-    const findBone = (candidates, exclude = []) => {
-      for (const c of candidates) {
-        if (boneMap.has(c)) return boneMap.get(c);
+    const findBone = (names) => {
+      for (const n of names) {
+        const direct = boneMap.get(n);
+        if (direct) return direct;
       }
       for (const [k, v] of boneMap.entries()) {
-        if (exclude.some((ex) => k.includes(ex))) continue;
-        if (candidates.some((c) => k.endsWith(c) || k.includes(c))) return v;
+        if (names.some((n) => k.includes(n))) return v;
       }
       return null;
     };
 
-    const leftArm = findBone(['leftarm', 'upperarml', 'arml'], ['fore', 'shoulder', 'hand']);
-    const rightArm = findBone(['rightarm', 'upperarmr', 'armr'], ['fore', 'shoulder', 'hand']);
-    const leftForeArm = findBone(['leftforearm', 'lowerarml', 'forearml'], ['hand']);
-    const rightForeArm = findBone(['rightforearm', 'lowerarmr', 'forearmr'], ['hand']);
-    const spineBone = findBone(['spine1', 'spine'], []);
+    const leftArm = findBone(['leftarm', 'upperarml', 'lupperarm', 'arm_l']);
+    const rightArm = findBone(['rightarm', 'upperarmr', 'rupperarm', 'arm_r']);
+    const leftForeArm = findBone(['leftforearm', 'lowerarml', 'forearml']);
+    const rightForeArm = findBone(['rightforearm', 'lowerarmr', 'forearmr']);
+    const spineBone = findBone(['spine2', 'spine1', 'spine']);
 
     wrapper.updateMatrixWorld(true);
     const wrapperWorldQuat = new THREE.Quaternion();
     wrapper.getWorldQuaternion(wrapperWorldQuat);
-    const invWrapperQuat = wrapperWorldQuat.clone().invert();
     const wrapperRightWorld = new THREE.Vector3(1, 0, 0).applyQuaternion(wrapperWorldQuat).normalize();
 
-    const lowerArm = (arm, childBone) => {
-      if (!arm || !childBone || !arm.parent) return;
-      const armPos = arm.getWorldPosition(new THREE.Vector3());
-      const childPos = childBone.getWorldPosition(new THREE.Vector3());
-      const curWorldDir = childPos.sub(armPos);
+    const lowerArm = (arm, childHint) => {
+      if (!arm || !arm.parent) return;
+      const child = childHint || arm.children?.[0];
+      if (!child) return;
+
+      const armWorldPos = new THREE.Vector3();
+      const childWorldPos = new THREE.Vector3();
+      arm.getWorldPosition(armWorldPos);
+      child.getWorldPosition(childWorldPos);
+
+      const curWorldDir = childWorldPos.sub(armWorldPos);
       if (curWorldDir.lengthSq() < 1e-6) return;
       curWorldDir.normalize();
 
-      const curLocalDir = curWorldDir.clone().applyQuaternion(invWrapperQuat);
-      const outSign = curLocalDir.x >= 0 ? 1 : -1;
-      const outAngle = THREE.MathUtils.degToRad(15);
+      const localPos = armWorldPos.clone();
+      wrapper.worldToLocal(localPos);
+      const sideSign = localPos.x >= 0 ? 1 : -1;
+
       const targetLocalDir = new THREE.Vector3(
-        outSign * Math.sin(outAngle),
-        -Math.cos(outAngle),
+        sideSign * Math.sin(THREE.MathUtils.degToRad(14)),
+        -Math.cos(THREE.MathUtils.degToRad(14)),
         0.05
       ).normalize();
 
@@ -258,20 +429,72 @@ export class NPCManager {
     return { spineBone, spineIdle, spineAxis };
   }
 
-  update(dt) {
+  /**
+   * Memperbarui animasi idle/pernapasan dan FSM 6 Mentor (Idle / Greet / Talking / Done).
+   * @param {number} dt
+   * @param {{ playerPos?: THREE.Vector3, activeFloor?: number, nearbyRoomCode?: string | null, talkingRoomCode?: string | null }} [context]
+   */
+  update(dt, context = {}) {
     for (const mixer of this.mixers) {
       mixer.update(dt);
     }
 
+    const { playerPos = null, nearbyRoomCode = null, talkingRoomCode = null } = context;
+
+    for (const entry of this.mentors.values()) {
+      let nextState = MENTOR_STATES.IDLE;
+      if (entry.completed) {
+        nextState = MENTOR_STATES.DONE;
+      } else if (talkingRoomCode === entry.spec.roomCode) {
+        nextState = MENTOR_STATES.TALKING;
+      } else if (nearbyRoomCode === entry.spec.roomCode) {
+        nextState = MENTOR_STATES.GREET;
+      }
+
+      if (nextState !== entry.state) {
+        this.applyMentorStateVisual(entry, nextState);
+      }
+
+      if (entry.wrapper) {
+        let targetRotY = entry.spec.rotY;
+        if (
+          playerPos &&
+          (entry.state === MENTOR_STATES.GREET || entry.state === MENTOR_STATES.TALKING)
+        ) {
+          const dx = playerPos.x - entry.spec.x;
+          const dz = playerPos.z - entry.spec.z;
+          if (dx * dx + dz * dz > 0.05) {
+            targetRotY = Math.atan2(dx, dz);
+          }
+        }
+        entry.wrapper.rotation.y = lerpAngle(
+          entry.wrapper.rotation.y,
+          targetRotY,
+          Math.min(1, dt * 6.0)
+        );
+      }
+
+      if (entry.beacon) {
+        entry.phase += dt * (entry.state === MENTOR_STATES.TALKING ? 3.8 : 2.2);
+        entry.beacon.rotation.y += dt * (entry.state === MENTOR_STATES.TALKING ? 2.8 : 1.4);
+        entry.beacon.position.y =
+          entry.spec.targetHeight + 0.35 + Math.sin(entry.phase) * 0.06;
+      }
+    }
+
     const qBreath = new THREE.Quaternion();
     for (const agent of this.idleAgents) {
-      agent.phase += dt * 1.8;
+      const mentorState = agent.roomCode ? this.getMentorState(agent.roomCode) : MENTOR_STATES.IDLE;
+      const speedMul = mentorState === MENTOR_STATES.TALKING ? 2.6 : 1.0;
+      const ampMul = mentorState === MENTOR_STATES.TALKING ? 1.8 : 1.0;
+
+      agent.phase += dt * 1.8 * speedMul;
       const breath = Math.sin(agent.phase);
       if (agent.spineBone && agent.spineIdle && agent.spineAxis) {
-        qBreath.setFromAxisAngle(agent.spineAxis, breath * 0.025);
+        qBreath.setFromAxisAngle(agent.spineAxis, breath * 0.025 * ampMul);
         agent.spineBone.quaternion.copy(qBreath).multiply(agent.spineIdle);
       } else {
-        agent.model.position.y = agent.baseY + breath * 0.012;
+        agent.model.position.y = agent.baseY + breath * 0.012 * ampMul;
       }
     }
   }
